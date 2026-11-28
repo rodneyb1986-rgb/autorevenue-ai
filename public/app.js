@@ -45,12 +45,71 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo')loadSeoAudits();$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();}$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $('.nav').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));
+
+
+async function loadSeoIntegrations(){
+ try{
+  const data=await api('/api/seo/integrations/status');
+  const g=data.searchConsole||{};
+  $('#seo-gsc-connection').textContent=g.configured?'Google service account configured · '+(g.siteUrl||'Choose a property below')+' · Property access will be verified on report request':'Not connected · Add GOOGLE_SERVICE_ACCOUNT_JSON in Render and grant its email access to your Search Console property.';
+  if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
+ }catch(error){$('#seo-gsc-connection').textContent=error.message}
+}
+function renderSearchConsole(report){
+ const pct=(Number(report.ctr||0)*100).toFixed(2)+'%';
+ const metrics=[['Clicks',Math.round(report.clicks||0).toLocaleString()],['Impressions',Math.round(report.impressions||0).toLocaleString()],['CTR',pct],['Average position',report.averagePosition==null?'—':Number(report.averagePosition).toFixed(1)]];
+ const rows=(report.queryRows||[]).slice(0,10).map(x=>'<div class="record"><div><strong>'+esc(x.query)+'</strong><small>'+esc(x.clicks)+' clicks · '+esc(x.impressions)+' impressions · position '+esc(Number(x.position).toFixed(1))+'</small></div></div>').join('');
+ const pages=(report.pageRows||[]).slice(0,8).map(x=>'<div class="record"><div><strong>'+esc(x.page)+'</strong><small>'+esc(x.clicks)+' clicks · '+esc(x.impressions)+' impressions</small></div></div>').join('');
+ $('#seo-gsc-result').innerHTML='<div class="metrics">'+metrics.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('')+'</div><p class="muted">'+esc(report.siteUrl)+' · '+esc(report.startDate)+' to '+esc(report.endDate)+'</p><h4>Top queries</h4>'+(rows||'<div class="empty">No query rows returned.</div>')+'<h4>Top pages</h4>'+(pages||'<div class="empty">No page rows returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p>';
+}
+function renderPageSpeed(report){
+ const scores=Object.entries(report.scores||{}).map(([k,v])=>'<article class="metric"><span>'+esc(k.replace(/-/g,' '))+'</span><strong>'+esc(v==null?'—':v+'/100')+'</strong></article>').join('');
+ const metrics=Object.entries(report.labMetrics||{}).map(([k,v])=>'<div class="record"><div><strong>'+esc(k.toUpperCase())+'</strong><small>'+esc(v?.displayValue||'Not available')+'</small></div></div>').join('');
+ const opportunities=(report.opportunities||[]).map(x=>'<div class="record"><div><strong>'+esc(x.title)+'</strong><small>'+esc(x.displayValue||x.description||'')+'</small></div></div>').join('');
+ $('#seo-pagespeed-result').innerHTML='<div class="metrics">'+scores+'</div><h4>Mobile lab metrics</h4>'+metrics+'<h4>Improvement opportunities</h4>'+(opportunities||'<div class="empty">No Lighthouse opportunities were returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p><a href="'+esc(report.reportUrl||report.url)+'" target="_blank" rel="noopener">Open tested page</a>';
+}
+function renderCompetitorReport(report){
+ const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
+ $('#seo-competitor-result').innerHTML=cards+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+}
+$('#seo-gsc-run').addEventListener('click',async()=>{
+ const button=$('#seo-gsc-run'),box=$('#seo-gsc-result'),property=$('#seo-gsc-property').value.trim(),days=Number($('#seo-gsc-range').value)||28;
+ button.disabled=true;box.textContent='Requesting verified Search Console data…';
+ const end=new Date(Date.now()-3*86400000),start=new Date(Date.now()-(days+3)*86400000);
+ try{const data=await api('/api/seo/search-console',{method:'POST',body:JSON.stringify({siteUrl:property,startDate:start.toISOString().slice(0,10),endDate:end.toISOString().slice(0,10)})});renderSearchConsole(data.report)}
+ catch(error){box.textContent=error.message}
+ finally{button.disabled=false}
+});
+$('#seo-pagespeed-run').addEventListener('click',async()=>{
+ const button=$('#seo-pagespeed-run'),box=$('#seo-pagespeed-result'),url=$('#seo-target-url').value.trim();
+ if(!url){box.textContent='Enter your website URL in the Technical SEO audit field first.';return}
+ button.disabled=true;box.textContent='Running mobile Lighthouse test. This may take up to a minute…';
+ try{const data=await api('/api/seo/pagespeed',{method:'POST',body:JSON.stringify({url})});renderPageSpeed(data.report)}
+ catch(error){box.textContent=error.message}
+ finally{button.disabled=false}
+});
+$('#seo-competitor-run').addEventListener('click',async()=>{
+ const button=$('#seo-competitor-run'),box=$('#seo-competitor-result');
+ const target=$('#seo-competitor-target').value.trim(),competitors=['seo-competitor-1','seo-competitor-2','seo-competitor-3'].map(id=>$('#'+id).value.trim()).filter(Boolean);
+ if(!target||!competitors.length){box.textContent='Enter your website and at least one competitor URL.';return}
+ button.disabled=true;box.textContent='Crawling public pages for a directional comparison…';
+ try{const data=await api('/api/seo/competitors',{method:'POST',body:JSON.stringify({target,competitors})});renderCompetitorReport(data.report)}
+ catch(error){box.textContent=error.message}
+ finally{button.disabled=false}
+});
+$('#seo-create-tasks').addEventListener('click',async()=>{
+ if(!latestSeoAudit?.id)return;
+ const button=$('#seo-create-tasks'),status=$('#seo-task-status');button.disabled=true;status.textContent='Creating approval-required tasks…';
+ try{const data=await api('/api/seo/audits/'+encodeURIComponent(latestSeoAudit.id)+'/create-tasks',{method:'POST',body:JSON.stringify({})});status.textContent=data.created+' approval tasks added. Open Agent Tasks to plan them.'}
+ catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
+});
 
 let latestSeoAudit=null;
 function renderSeoAudit(audit){
- latestSeoAudit=audit;
+ latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;
  const counts=audit.counts||{};
  $('#seo-audit-summary').innerHTML=[['Pages crawled',audit.pagesCrawled||0],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]].map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
  $('#seo-audit-coverage').textContent=audit.coverageNote||'';
