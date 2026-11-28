@@ -944,6 +944,7 @@ app.get('/api/agent/tasks',requireAuth,(req,res)=>{
   res.json({ok:true,tasks,counts:{total:tasks.length,new:tasks.filter(x=>x.status==='New').length,inProgress:tasks.filter(x=>x.status==='In progress').length,blocked:tasks.filter(x=>x.status==='Blocked').length,completed:tasks.filter(x=>x.status==='Completed').length,dismissed:tasks.filter(x=>x.status==='Dismissed').length}});
 });
 
+app.get('/api/seo/reports',requireAuth,(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
 app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
   let gscConfigured=false;
   try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);gscConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
