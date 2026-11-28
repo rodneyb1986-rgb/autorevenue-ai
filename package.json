@@ -13,7 +13,8 @@
     "helmet": "^8.0.0",
     "openai": "^4.77.0",
     "pg": "^8.13.1",
-    "stripe": "^17.5.0"
+    "stripe": "^17.5.0",
+    "google-auth-library": "^9.15.1"
   },
   "engines": {
     "node": ">=20"
