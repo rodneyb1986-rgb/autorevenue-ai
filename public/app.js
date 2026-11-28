@@ -45,7 +45,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();}$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();}$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $('.nav').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));
 
 
@@ -73,6 +73,17 @@ function renderPageSpeed(report){
 function renderCompetitorReport(report){
  const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
  $('#seo-competitor-result').innerHTML=cards+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+}
+async function loadSeoReportHistory(){
+ try{
+  const data=await api('/api/seo/reports');
+  const items=[
+   ...(data.searchConsole||[]).map(x=>({kind:'Search Console',date:x.fetchedAt,detail:x.siteUrl+' · '+x.clicks+' clicks · '+x.impressions+' impressions'})),
+   ...(data.pageSpeed||[]).map(x=>({kind:'PageSpeed mobile',date:x.fetchedAt,detail:x.url+' · Performance '+(x.scores?.performance??'—')+'/100'})),
+   ...(data.competitors||[]).map(x=>({kind:'Competitor comparison',date:x.createdAt,detail:x.yourSite?.target+' · '+(x.competitors||[]).length+' competitors'}))
+  ].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,15);
+  $('#seo-report-history').innerHTML=items.map(x=>'<div class="record"><div><strong>'+esc(x.kind)+'</strong><p>'+esc(x.detail)+'</p><small>'+esc(new Date(x.date).toLocaleString())+'</small></div></div>').join('')||'<div class="empty">No saved reports yet.</div>';
+ }catch(error){$('#seo-report-history').textContent=error.message}
 }
 $('#seo-gsc-run').addEventListener('click',async()=>{
  const button=$('#seo-gsc-run'),box=$('#seo-gsc-result'),property=$('#seo-gsc-property').value.trim(),days=Number($('#seo-gsc-range').value)||28;
