@@ -24,5 +24,6 @@ jobs:
         run: |
           node --check server.js
           node --check public/app.js
+          node --check lib/seo-crawler.js
       - name: Run tests
         run: npm test
