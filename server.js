@@ -954,7 +954,7 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
   if(!siteUrl)return res.status(400).json({error:'Enter a Search Console property URL or set GOOGLE_SEARCH_CONSOLE_SITE_URL in Render.'});
   const endDate=String(req.body?.endDate||new Date(Date.now()-3*86400000).toISOString().slice(0,10));
   const startDate=String(req.body?.startDate||new Date(Date.now()-31*86400000).toISOString().slice(0,10));
-  if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(startDate)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)||startDate>endDate)return res.status(400).json({error:'Choose a valid date range.'});
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return res.status(400).json({error:'Choose a valid date range.'});
   try{
     const report=await searchConsoleReport({serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
     const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
