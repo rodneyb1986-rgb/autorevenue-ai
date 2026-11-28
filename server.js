@@ -610,8 +610,10 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 8, 60 * 60 *
     let parsedWebsite; try { parsedWebsite = new URL(website); } catch { return res.status(400).json({ error: 'Enter a valid website starting with https://.' }); }
     if (!['http:', 'https:'].includes(parsedWebsite.protocol)) return res.status(400).json({ error: 'Enter a valid website starting with https://.' });
     const stripe = getStripeClient();
-    const baseUrl = String(process.env.APP_BASE_URL || '').replace(/\\/$/, '');
-    if (!baseUrl || !/^https:\\/\\//i.test(baseUrl)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
+    let parsedBaseUrl;
+    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' }); }
+    if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
+    const baseUrl = parsedBaseUrl.origin;
     const session = await stripe.checkout.sessions.create({
       mode: offer.mode,
       line_items: [{ price_data: { currency: 'usd', product_data: { name: offer.name, description: offer.description }, unit_amount: offer.amount, ...(offer.mode === 'subscription' ? { recurring: { interval: 'month' } } : {}) }, quantity: 1 }],
