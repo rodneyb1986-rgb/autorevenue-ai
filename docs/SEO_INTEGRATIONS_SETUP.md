@@ -18,7 +18,7 @@ Keep the service-account private key only in Render environment variables. Never
 
 ## PageSpeed Insights
 
-The SEO Agent runs mobile Lighthouse tests through Google's PageSpeed Insights API. The optional `GOOGLE_PAGESPEED_API_KEY` environment variable can be added to the test service to use a project quota and avoid relying on unauthenticated limits.
+The SEO Agent runs mobile Lighthouse tests through Google's PageSpeed Insights API. The optional `GOOGLE_PAGESPEED_API_KEY` environment variable can be added to the test service to use a project quota and enable a Chrome UX Report (CrUX) field-data request for LCP, INP and CLS. Enable the PageSpeed Insights API and Chrome UX Report API for the same Google Cloud project.
 
 Scores and metrics are single-run Lighthouse lab results. They are not field Core Web Vitals. Search Console/CrUX field data is separate and must be available before reporting field LCP, INP or CLS.
 
