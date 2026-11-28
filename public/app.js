@@ -45,8 +45,44 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){$$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
-$$('.nav').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));$$('[data-go]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.go)));$('#new-content').onclick=()=>view('content');
+function view(name){if(name==='seo')loadSeoAudits();$('.view').forEach(x=>x.classList.add('hidden'));$('#view-'+name).classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+$('.nav').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));
+
+let latestSeoAudit=null;
+function renderSeoAudit(audit){
+ latestSeoAudit=audit;
+ const counts=audit.counts||{};
+ $('#seo-audit-summary').innerHTML=[['Pages crawled',audit.pagesCrawled||0],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]].map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
+ $('#seo-audit-coverage').textContent=audit.coverageNote||'';
+ const order={Critical:0,High:1,Medium:2,Low:3};
+ const issues=[...(audit.issues||[])].sort((a,b)=>(order[a.severity]??9)-(order[b.severity]??9));
+ $('#seo-audit-findings').innerHTML=issues.length?issues.map(issue=>'<div class="record"><div><strong>'+esc(issue.severity)+' · '+esc(issue.code)+'</strong><p>'+esc(issue.message)+'</p><small>'+esc(issue.url||'')+'</small></div></div>').join(''):'<div class="empty">No issues were detected in the pages that were crawled. This does not prove the whole site is issue-free.</div>';
+ $('#seo-audit-pages').innerHTML=(audit.pages||[]).map(page=>'<div class="record"><div><strong>HTTP '+esc(page.status)+' · '+esc(page.title||'Untitled page')+'</strong><p>'+esc(page.url)+'</p><small>'+esc(page.issues.length)+' page findings · '+esc(page.internalLinks.length)+' internal links · '+esc(page.imageCount)+' images</small></div></div>').join('')||'<div class="empty">No HTML pages were crawled.</div>';
+}
+async function loadSeoAudits(){
+ try{
+  const data=await api('/api/seo/audits');
+  $('#seo-audit-history').innerHTML=(data.audits||[]).map(audit=>'<div class="record"><div><strong>'+esc(audit.target)+'</strong><p>'+esc(audit.pagesCrawled)+' pages · '+esc(audit.issues.length)+' findings</p><small>'+esc(new Date(audit.startedAt).toLocaleString())+'</small></div><div class="record-actions"><button class="mini" data-seo-audit="'+esc(audit.id)+'">View</button></div></div>').join('')||'<div class="empty">No saved audits yet.</div>';
+  if(!latestSeoAudit&&data.audits?.[0])renderSeoAudit(data.audits[0]);
+ }catch(error){$('#seo-audit-history').textContent=error.message}
+}
+$('#run-seo-audit').addEventListener('click',async()=>{
+ const button=$('#run-seo-audit'),status=$('#seo-audit-status'),url=$('#seo-target-url').value.trim();
+ if(!url){status.textContent='Enter a website URL first.';return}
+ button.disabled=true;status.textContent='Crawling public pages and checking technical signals…';
+ try{
+  const data=await api('/api/seo/audit',{method:'POST',body:JSON.stringify({url})});
+  renderSeoAudit(data.audit);await loadSeoAudits();
+  status.textContent='Completed · '+data.audit.pagesCrawled+' pages crawled · '+data.audit.issues.length+' findings';
+ }catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
+});
+$('#seo-audit-history').addEventListener('click',async event=>{
+ const button=event.target.closest('[data-seo-audit]');if(!button)return;
+ try{const data=await api('/api/seo/audits');const audit=(data.audits||[]).find(item=>item.id===button.dataset.seoAudit);if(audit)renderSeoAudit(audit)}catch(error){$('#seo-audit-status').textContent=error.message}
+});
+
+$$('[data-go]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.go)));$('#new-content').onclick=()=>view('content');
 $('#refresh-leads').addEventListener('click',async()=>{try{const r=await api('/api/leads');state.leads=r.leads;render()}catch(e){alert(e.message)}});
 $('#export-leads').addEventListener('click',()=>{
  const rows=state.leads||[];if(!rows.length)return alert('There are no leads to export yet.');
