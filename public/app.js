@@ -424,3 +424,25 @@ document.addEventListener('click',async e=>{
  try{await navigator.clipboard.writeText(url);button.textContent='Copied';}
  catch{window.prompt('Copy this download link:',url);}
 });
+
+
+const washburnSendButton = $('#send-washburn-proposal');
+if (washburnSendButton) washburnSendButton.addEventListener('click', async () => {
+ const recipient = 'info@hayspear.com';
+ if (!window.confirm('Send the Washburn SEO proposal from AutoRevenue AI to ' + recipient + '? This sends one external email.')) return;
+ const status = $('#washburn-proposal-status');
+ washburnSendButton.disabled = true;
+ status.textContent = 'Sending through Resend…';
+ try {
+  const result = await api('/api/email/washburn-seo-proposal', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+  status.textContent = 'Sent to ' + result.recipient + ' · ' + new Date(result.sentAt).toLocaleString() + ' · ID ' + (result.emailId || 'accepted');
+  status.className = 'ok';
+  addActivity('Washburn SEO proposal sent to ' + result.recipient);
+  await save();
+  washburnSendButton.textContent = 'Proposal sent';
+ } catch (error) {
+  status.textContent = error.message;
+  status.className = 'warn';
+  washburnSendButton.disabled = false;
+ }
+});
