@@ -294,8 +294,10 @@ async function sendDigitalDeliveryEmail(order) {
   if (!current || current.deliveryEmailStatus === 'sent') return { sent: Boolean(current?.deliveryEmailStatus === 'sent') };
   const product = next.products.find(x => x.id === current.productId && x.type === 'digital');
   if (!product || !product.deliveryContent) return { sent: false, reason: 'missing_product_content' };
-  const baseUrl = String(process.env.APP_BASE_URL || '').replace(/\/$/, '');
-  if (!baseUrl || !/^https:\/\//i.test(baseUrl)) return { sent: false, reason: 'missing_app_base_url' };
+    let parsedBaseUrl;
+    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' }); }
+    if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
+    const baseUrl = parsedBaseUrl.origin;
   const downloadUrl = baseUrl + '/download/' + current.deliveryToken;
   const subject = 'Your download: ' + (product.name || 'Your digital purchase');
   const html = '<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;line-height:1.6;color:#172033"><h2>Thank you for your purchase</h2><p>Your payment is confirmed. Your digital product is ready.</p><p><a href="' + downloadUrl + '" style="display:inline-block;padding:12px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px">Download your product</a></p><p>If the button does not work, copy this link into your browser:</p><p>' + downloadUrl + '</p><p>Thank you,<br>AutoRevenue</p></div>';
