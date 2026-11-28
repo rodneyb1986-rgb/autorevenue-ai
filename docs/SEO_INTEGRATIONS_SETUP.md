@@ -2,19 +2,32 @@
 
 ## Google Search Console
 
-The test service reads Search Console data using a Google service account with read-only Search Console scope.
+The test service supports Render-managed Google Workload Identity Federation (OIDC), with a legacy service-account JSON key fallback. OIDC is preferred because Render rotates short-lived credentials and no downloadable private key is needed.
 
-1. In Google Cloud Console, create or select a project and enable the **Google Search Console API**.
-2. Create a service account and generate a JSON key.
-3. In Google Search Console, add the service account's `client_email` as a user of the exact domain or URL-prefix property. The service account must be granted access to the property; merely enabling the API is not enough.
-4. In the Render **autorevenue-ai-2-0-test** service only, add:
-   - `GOOGLE_SERVICE_ACCOUNT_JSON`: the complete service-account JSON key as one environment-variable value.
+### Render-managed OIDC (recommended)
+
+1. In Google Cloud, enable the IAM API, Security Token Service API, and IAM Service Account Credentials API. Also enable the Google Search Console API.
+2. Create a workload identity pool and OIDC provider using:
+   - Issuer: `https://oidc.render.com/{WORKSPACE_ID}`
+   - Audience: **Default audience**
+   - Mapping: `google.subject = assertion.sub`
+3. Restrict the provider to the intended Render service with an attribute condition, or grant access using the exact federated subject. Render subject format:
+   `workspace:{WORKSPACE_ID}:environment:{ENVIRONMENT_ID}:service:{SERVICE_ID}`.
+   Services not assigned to a named Render environment use `default` for the environment ID.
+4. Create/select the `autorevenue-seo-agent` service account. Grant the exact Render federated principal the **Workload Identity User** role on that service account.
+5. Grant the service account read access to the Search Console property by adding its email as a user of the exact property. The property must be verified/available and the Google Search Console API enabled.
+6. In the Render **autorevenue-ai-2-0-test** service only, add:
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER`: full provider resource name, e.g. `projects/{PROJECT_NUMBER}/locations/global/workloadIdentityPools/{POOL_ID}/providers/{PROVIDER_ID}`.
+   - `GCP_SERVICE_ACCOUNT_EMAIL`: the email address of `autorevenue-seo-agent`.
    - `GOOGLE_SEARCH_CONSOLE_SITE_URL`: optional default property, e.g. `sc-domain:autorevenueai.com` or `https://autorevenueai.com/`.
-5. Redeploy the test service, sign in, open **SEO Agent**, and run a Search Console report.
+7. Redeploy the test service. Render automatically supplies `GOOGLE_APPLICATION_CREDENTIALS`; do not set that variable manually and do not download or upload a credential config file.
+8. Sign in, open **SEO Agent**, and run a Search Console report.
 
-The app requests read-only query and page reports. It does not submit sitemaps, inspect or modify property settings, or make changes to Google Search.
+The application uses Application Default Credentials with the read-only Search Console scope when `GCP_WORKLOAD_IDENTITY_PROVIDER` is configured. It requests query and page reports only; it does not submit sitemaps, modify property settings, or make changes to Google Search.
 
-Keep the service-account private key only in Render environment variables. Never commit the JSON key or paste it into the dashboard.
+### Legacy service-account JSON fallback
+
+For environments not using Render OIDC, `GOOGLE_SERVICE_ACCOUNT_JSON` may contain a service-account JSON key. Add the service account's `client_email` as a user of the exact Search Console property. Keep the private key only in Render environment variables; never commit it or paste it into chat.
 
 ## PageSpeed Insights
 
