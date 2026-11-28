@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
+const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,7 +17,7 @@ const attempts = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [],
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [],
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -99,7 +100,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -941,6 +942,68 @@ function syncPersistentAgentTasks(snapshot, sourceState=state) {
 app.get('/api/agent/tasks',requireAuth,(req,res)=>{
   const tasks=[...(state.agentTasks||[])].sort((a,b)=>(Number(b.priorityScore)||0)-(Number(a.priorityScore)||0));
   res.json({ok:true,tasks,counts:{total:tasks.length,new:tasks.filter(x=>x.status==='New').length,inProgress:tasks.filter(x=>x.status==='In progress').length,blocked:tasks.filter(x=>x.status==='Blocked').length,completed:tasks.filter(x=>x.status==='Completed').length,dismissed:tasks.filter(x=>x.status==='Dismissed').length}});
+});
+
+app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
+  let gscConfigured=false;
+  try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);gscConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
+  res.json({ok:true,searchConsole:{configured:gscConfigured,siteUrl:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'',serviceAccountAccessRequired:true},pageSpeed:{configured:true,apiKeyConfigured:Boolean(process.env.GOOGLE_PAGESPEED_API_KEY),mode:'Google PageSpeed Insights API'}});
+});
+app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
+  const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
+  if(!siteUrl)return res.status(400).json({error:'Enter a Search Console property URL or set GOOGLE_SEARCH_CONSOLE_SITE_URL in Render.'});
+  const endDate=String(req.body?.endDate||new Date(Date.now()-3*86400000).toISOString().slice(0,10));
+  const startDate=String(req.body?.startDate||new Date(Date.now()-31*86400000).toISOString().slice(0,10));
+  if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(startDate)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(endDate)||startDate>endDate)return res.status(400).json({error:'Choose a valid date range.'});
+  try{
+    const report=await searchConsoleReport({serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
+    const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
+    next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){res.status(400).json({error:String(error.message||'Search Console request failed').slice(0,300)});}
+});
+app.post('/api/seo/pagespeed',requireAuth,limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
+  const url=String(req.body?.url||'').trim().slice(0,2048);
+  if(!url)return res.status(400).json({error:'Enter a public website URL.'});
+  try{
+    const report=await pageSpeedReport({url,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY});
+    const next=structuredClone(state);next.seoPageSpeedReports=Array.isArray(next.seoPageSpeedReports)?next.seoPageSpeedReports:[];
+    next.seoPageSpeedReports.unshift(report);next.seoPageSpeedReports=next.seoPageSpeedReports.slice(0,30);
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){res.status(400).json({error:String(error.message||'PageSpeed request failed').slice(0,300)});}
+});
+app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*60*1000),async(req,res)=>{
+  const target=String(req.body?.target||'').trim().slice(0,2048);
+  const competitors=Array.isArray(req.body?.competitors)?req.body.competitors.slice(0,3).map(x=>String(x||'').trim().slice(0,2048)).filter(Boolean):[];
+  if(!target||!competitors.length)return res.status(400).json({error:'Enter your website and at least one competitor URL.'});
+  const urls=[target,...competitors];
+  if(new Set(urls).size!==urls.length)return res.status(400).json({error:'Use different URLs for your site and each competitor.'});
+  try{
+    const crawls=await Promise.all(urls.map(url=>crawlWebsite(url)));
+    const summarize=audit=>({target:audit.target,pagesCrawled:audit.pagesCrawled,counts:audit.counts,issues:audit.issues.length,commonIssues:[...new Set(audit.issues.map(x=>x.code))].slice(0,12),pageTitles:audit.pages.slice(0,12).map(p=>({url:p.url,title:p.title,h1:p.h1[0]||'',description:p.description}))});
+    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. This does not measure competitor rankings, traffic, backlinks, revenue, or full-site coverage.'};
+    const next=structuredClone(state);next.seoCompetitorReports=Array.isArray(next.seoCompetitorReports)?next.seoCompetitorReports:[];
+    next.seoCompetitorReports.unshift(report);next.seoCompetitorReports=next.seoCompetitorReports.slice(0,20);
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){res.status(400).json({error:String(error.message||'Competitor comparison failed').slice(0,300)});}
+});
+app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.params.id);
+  if(!audit)return res.status(404).json({error:'SEO audit not found.'});
+  const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+  const top=[...(audit.issues||[])].sort((a,b)=>({Critical:4,High:3,Medium:2,Low:1}[b.severity]||0)-({Critical:4,High:3,Medium:2,Low:1}[a.severity]||0)).slice(0,15);
+  const existing=new Set(next.agentTasks.map(x=>x.fingerprint).filter(Boolean));
+  const now=new Date().toISOString();let created=0;
+  for(const issue of top){
+    const fingerprint=crypto.createHash('sha256').update(['seo_fix',audit.target,issue.code,issue.url].join('|')).digest('hex');
+    if(existing.has(fingerprint))continue;
+    const title=({missing_title:'Add a unique, descriptive page title',missing_h1:'Add a clear primary H1 heading',noindex:'Review and correct the noindex directive',missing_meta_description:'Write a useful meta description',missing_canonical:'Add the correct canonical URL',missing_image_alt:'Add meaningful alt text to informative images',invalid_jsonld:'Correct invalid JSON-LD structured data',duplicate_title:'Resolve duplicate page titles'})[issue.code]||('Review SEO issue: '+issue.code);
+    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_fix',title,detail:issue.message+' Target: '+issue.url+'. Site: '+audit.target+'. Evidence: technical crawl from '+audit.startedAt+'. Prepare a proposed fix, validation steps, and rollback notes. Do not edit or publish the website; owner approval is required.',recordId:audit.id,action:null,priorityScore:({Critical:95,High:80,Medium:55,Low:30}[issue.severity]||20),priorityBand:issue.severity||'Medium',requiresApproval:true,confidence:'observed',effort:'Review required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null});
+    existing.add(fingerprint);created++;
+  }
+  next.agentTasks=next.agentTasks.slice(0,500);
+  next.activity.unshift({message:'Created '+created+' approval-required SEO work items from '+audit.target,at:now});
+  await saveState(next);res.json({ok:true,created,total:next.agentTasks.length});
 });
 
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
