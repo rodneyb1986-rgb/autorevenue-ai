@@ -946,9 +946,10 @@ app.get('/api/agent/tasks',requireAuth,(req,res)=>{
 
 app.get('/api/seo/reports',requireAuth,(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
 app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
-  let gscConfigured=false;
-  try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);gscConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
-  res.json({ok:true,searchConsole:{configured:gscConfigured,siteUrl:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'',serviceAccountAccessRequired:true},pageSpeed:{configured:true,apiKeyConfigured:Boolean(process.env.GOOGLE_PAGESPEED_API_KEY),mode:'Google PageSpeed Insights API'}});
+  let legacyKeyConfigured=false;
+  try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);legacyKeyConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
+  const managedOidcConfigured=Boolean(process.env.GCP_WORKLOAD_IDENTITY_PROVIDER&&process.env.GCP_SERVICE_ACCOUNT_EMAIL&&process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  res.json({ok:true,searchConsole:{configured:managedOidcConfigured||legacyKeyConfigured,authMode:managedOidcConfigured?'Render managed Google OIDC':legacyKeyConfigured?'Service-account JSON key':'Not configured',siteUrl:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'',serviceAccountAccessRequired:true},pageSpeed:{configured:true,apiKeyConfigured:Boolean(process.env.GOOGLE_PAGESPEED_API_KEY),mode:'Google PageSpeed Insights API'}});
 });
 app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
   const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
