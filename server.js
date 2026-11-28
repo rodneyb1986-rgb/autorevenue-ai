@@ -1231,6 +1231,83 @@ app.post('/api/optimization/analyze', requireAuth, limited('optimization', 3, 60
   }
 });
 
+
+app.post('/api/email/washburn-seo-proposal', requireAuth, limited('proposal-email', 3, 60 * 60 * 1000), async (req, res) => {
+  const recipient = 'info@hayspear.com';
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'Explicit send confirmation is required.' });
+  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return res.status(503).json({ error: 'Email is not configured. Verify RESEND_API_KEY and EMAIL_FROM in Render.' });
+  if ((state.activity || []).some(item => item.message === 'Washburn SEO proposal email sent to ' + recipient)) {
+    return res.status(409).json({ error: 'This proposal has already been sent from this workspace.' });
+  }
+  const subject = 'Washburn Company – SEO Audit & Growth Proposal';
+  const plainText = [
+    'Hello,',
+    '',
+    'I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.',
+    '',
+    'INITIAL AUDIT FINDINGS',
+    'The audit crawled 50 pages and identified 96 issue records:',
+    '• 15 missing meta descriptions',
+    '• 2 missing H1 headings',
+    '• 2 duplicate meta descriptions',
+    '• 1 page with multiple H1 headings',
+    '• 50 heading-order skips',
+    '• 15 titles too long',
+    '• 7 meta descriptions too long',
+    '• 2 meta descriptions too short',
+    '• 1 title too short',
+    '',
+    'The crawl also discovered 380 URLs that were not crawled because the audit reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.',
+    '',
+    'THIRD-PARTY SEARCH ESTIMATES',
+    'An SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords for Hayspear.com. These are estimates, not verified Google Analytics or Search Console figures.',
+    '',
+    'RECOMMENDED IMPROVEMENTS',
+    '1. Write unique meta descriptions for priority product and category pages.',
+    '2. Review long page titles and correct missing or multiple H1 headings.',
+    '3. Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.',
+    '4. Expand the crawl to review the remaining discovered URLs and prioritize additional issues.',
+    '',
+    'SERVICE OPTIONS',
+    '• SEO Growth Audit — $49 one-time: audit review, priority findings and action plan.',
+    '• SEO Optimization — $99/month: keyword and page mapping, on-page recommendations and monthly progress report.',
+    '• Premium SEO Management — $199/month: expanded site and competitor review, keyword strategy, content roadmap and monthly performance review.',
+    '',
+    'RECOMMENDED START',
+    'Begin with the $49 SEO Growth Audit. This provides a prioritized improvement plan before committing to ongoing monthly services.',
+    '',
+    'Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.',
+    '',
+    'Any website changes, publishing, paid services or ongoing work would require separate approval.',
+    '',
+    'Would you be interested in starting with the $49 audit?',
+    '',
+    'Thank you,',
+    'AutoRevenue AI'
+  ].join('\\n');
+  const escHtml = value => String(value).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  const htmlBody = '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;line-height:1.6;color:#172033"><h2>Washburn Company – SEO Audit &amp; Growth Proposal</h2><p>Hello,</p><p>I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.</p><h3>Initial audit findings</h3><p>The audit crawled 50 pages and identified 96 issue records:</p><ul><li>15 missing meta descriptions</li><li>2 missing H1 headings</li><li>2 duplicate meta descriptions</li><li>1 page with multiple H1 headings</li><li>50 heading-order skips</li><li>15 titles too long</li><li>7 meta descriptions too long</li><li>2 meta descriptions too short</li><li>1 title too short</li></ul><p>The crawl discovered another 380 URLs that were not crawled because it reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.</p><h3>Current search visibility estimates</h3><p>A third-party SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords. These are estimates, not verified Google Analytics or Search Console figures.</p><h3>Recommended improvements</h3><ol><li>Write unique meta descriptions for priority product and category pages.</li><li>Review long page titles and correct missing or multiple H1 headings.</li><li>Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.</li><li>Expand the crawl to review the remaining discovered URLs and prioritize additional issues.</li></ol><h3>Service options</h3><ul><li><strong>SEO Growth Audit — $49 one-time:</strong> audit review, priority findings and action plan.</li><li><strong>SEO Optimization — $99/month:</strong> keyword and page mapping, on-page recommendations and monthly progress report.</li><li><strong>Premium SEO Management — $199/month:</strong> expanded site and competitor review, keyword strategy, content roadmap and monthly performance review.</li></ul><h3>Recommended starting point</h3><p>Begin with the <strong>$49 SEO Growth Audit</strong>. This provides a prioritized improvement plan before committing to ongoing monthly services.</p><p>Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.</p><p>Any website changes, publishing, paid services or ongoing work would require separate approval.</p><p>Would you be interested in starting with the $49 audit?</p><p>Thank you,<br><strong>AutoRevenue AI</strong></p></div>';
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [recipient], subject, text: plainText, html: htmlBody })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error('Email provider returned HTTP ' + response.status + (result.message ? ': ' + result.message : ''));
+    const now = new Date().toISOString();
+    const next = structuredClone(state);
+    next.activity.unshift({ message: 'Washburn SEO proposal email sent to ' + recipient, at: now, emailId: String(result.id || '') });
+    next.activity = next.activity.slice(0, 40);
+    await saveState(next);
+    console.log('Washburn SEO proposal sent via Resend. Email ID: ' + String(result.id || 'unknown'));
+    res.json({ ok: true, sent: true, recipient, emailId: String(result.id || ''), sentAt: now });
+  } catch (error) {
+    console.error('Washburn SEO proposal email failed:', error.message);
+    res.status(502).json({ error: 'Email could not be sent. Check the Resend sender-domain verification and Render logs.' });
+  }
+});
+
 app.get('*', (req, res) => {
   const file = path.join(PUBLIC, 'index.html');
   if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
