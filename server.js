@@ -547,8 +547,10 @@ app.post('/api/commerce/checkout', requireAuth, limited('checkout', 30, 60 * 60 
     const product = (state.products || []).find(x => x.id === String(req.body?.productId || '') && x.active);
     if (!product) return res.status(404).json({ error: 'Active product not found.' });
     const stripe = getStripeClient();
-    const baseUrl = String(process.env.APP_BASE_URL || '').replace(/\/$/, '');
-    if (!baseUrl || !/^https:\/\//i.test(baseUrl)) return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' });
+    let parsedBaseUrl;
+    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' }); }
+    if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' });
+    const baseUrl = parsedBaseUrl.origin;
     const session = await stripe.checkout.sessions.create({
       mode: product.billing === 'subscription' ? 'subscription' : 'payment',
       line_items: [{ price_data: {
