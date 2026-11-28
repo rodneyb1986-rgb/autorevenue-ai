@@ -4,6 +4,10 @@
 
 Move AutoRevenue from separate AI tools toward an approval-first revenue operations agent. The agent should observe the workspace, identify the highest-value next task, prepare work, check outcomes, and recommend the next action. This document describes the intended model; it does not claim scheduled autonomous execution or external integrations are already implemented.
 
+## Specialist operating standards
+
+SEO-related agent tasks must follow [`SEO_AGENT_STANDARD.md`](./SEO_AGENT_STANDARD.md). The task planner injects this technical SEO guidance when a task title, detail, or type identifies SEO/search visibility work. This is planning guidance only: audits require evidence and coverage disclosure, and production changes remain approval-gated.
+
 ## Core agent loop
 
 1. **Observe** — read permitted workspace data: opportunities, campaigns, content, buyer leads, suppliers, golf partnerships, orders, delivery status, approvals, and recorded revenue/expenses.
