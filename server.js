@@ -603,7 +603,8 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 8, 60 * 60 *
     const notes = String(body.notes || '').trim().slice(0, 500);
     if (!offer) return res.status(400).json({ error: 'Choose a valid SEO service.' });
     if (businessName.length < 2 || contactName.length < 2 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter your business name, contact name and valid email.' });
-    if (!/^https?:\\/\\//i.test(website)) return res.status(400).json({ error: 'Enter your website starting with https://.' });
+    let parsedWebsite; try { parsedWebsite = new URL(website); } catch { return res.status(400).json({ error: 'Enter a valid website starting with https://.' }); }
+    if (!['http:', 'https:'].includes(parsedWebsite.protocol)) return res.status(400).json({ error: 'Enter a valid website starting with https://.' });
     const stripe = getStripeClient();
     const baseUrl = String(process.env.APP_BASE_URL || '').replace(/\\/$/, '');
     if (!baseUrl || !/^https:\\/\\//i.test(baseUrl)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
