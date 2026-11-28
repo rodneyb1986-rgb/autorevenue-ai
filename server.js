@@ -43,6 +43,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         customerEmail: session.customer_details?.email || session.customer_email || '',
         productId: session.metadata?.productId || '',
         productName: session.metadata?.productName || '',
+        serviceBusinessName: session.metadata?.businessName || '',
+        serviceWebsite: session.metadata?.website || '',
+        serviceContactName: session.metadata?.contactName || '',
+        serviceNotes: session.metadata?.notes || '',
         mode: session.mode, amountTotal: Number(session.amount_total || 0) / 100,
         currency: String(session.currency || 'usd').toUpperCase(),
         paymentStatus: session.payment_status || 'unknown',
@@ -581,6 +585,47 @@ app.get('/api/state/export', requireAuth, (req, res) => {
   res.send(JSON.stringify(state, null, 2));
 });
 // Public lead intake: explicit consent, honeypot and rate limit. Leads are never shared automatically.
+
+app.post('/api/public/seo-checkout', limited('public-seo-checkout', 8, 60 * 60 * 1000), async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (String(body.websiteTrap || '').trim()) return res.status(200).json({ ok: true });
+    const offers = {
+      audit: { name: 'SEO Growth Audit', amount: 4900, mode: 'payment', description: 'One-time SEO audit review, priority findings and action plan.' },
+      optimization: { name: 'SEO Optimization', amount: 9900, mode: 'subscription', description: 'Monthly keyword research, on-page recommendations and progress report.' },
+      premium: { name: 'Premium SEO Management', amount: 19900, mode: 'subscription', description: 'Monthly expanded SEO monitoring, competitor research, content recommendations and strategy report.' }
+    };
+    const offer = offers[String(body.offer || '')];
+    const businessName = String(body.businessName || '').trim().slice(0, 120);
+    const website = String(body.businessWebsite || '').trim().slice(0, 300);
+    const contactName = String(body.contactName || '').trim().slice(0, 120);
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
+    const notes = String(body.notes || '').trim().slice(0, 500);
+    if (!offer) return res.status(400).json({ error: 'Choose a valid SEO service.' });
+    if (businessName.length < 2 || contactName.length < 2 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter your business name, contact name and valid email.' });
+    if (!/^https?:\\/\\//i.test(website)) return res.status(400).json({ error: 'Enter your website starting with https://.' });
+    const stripe = getStripeClient();
+    const baseUrl = String(process.env.APP_BASE_URL || '').replace(/\\/$/, '');
+    if (!baseUrl || !/^https:\\/\\//i.test(baseUrl)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
+    const session = await stripe.checkout.sessions.create({
+      mode: offer.mode,
+      line_items: [{ price_data: { currency: 'usd', product_data: { name: offer.name, description: offer.description }, unit_amount: offer.amount, ...(offer.mode === 'subscription' ? { recurring: { interval: 'month' } } : {}) }, quantity: 1 }],
+      customer_email: email,
+      client_reference_id: email,
+      success_url: baseUrl + '/seo-services.html?paid=1&session_id={CHECKOUT_SESSION_ID}',
+      cancel_url: baseUrl + '/seo-services.html?cancelled=1',
+      allow_promotion_codes: true,
+      billing_address_collection: 'auto',
+      metadata: { productId: 'seo-service-' + body.offer, productName: offer.name, productType: 'service', businessName, website, contactName, notes }
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, url: session.url, sessionId: session.id, mode: session.mode });
+  } catch (error) {
+    console.error('Public SEO checkout creation failed:', error.message);
+    res.status(502).json({ error: 'We could not start checkout. Please try again or contact us.' });
+  }
+});
+
 app.post('/api/public/leads', limited('public-lead', 4, 60 * 60 * 1000), async (req, res) => {
   try {
     const body = req.body || {};
