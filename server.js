@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { crawlWebsite } = require('./lib/seo-crawler');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -15,7 +16,7 @@ const attempts = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [],
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [],
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -98,7 +99,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -940,6 +941,27 @@ function syncPersistentAgentTasks(snapshot, sourceState=state) {
 app.get('/api/agent/tasks',requireAuth,(req,res)=>{
   const tasks=[...(state.agentTasks||[])].sort((a,b)=>(Number(b.priorityScore)||0)-(Number(a.priorityScore)||0));
   res.json({ok:true,tasks,counts:{total:tasks.length,new:tasks.filter(x=>x.status==='New').length,inProgress:tasks.filter(x=>x.status==='In progress').length,blocked:tasks.filter(x=>x.status==='Blocked').length,completed:tasks.filter(x=>x.status==='Completed').length,dismissed:tasks.filter(x=>x.status==='Dismissed').length}});
+});
+
+app.get('/api/seo/audits',requireAuth,(req,res)=>{
+  res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
+});
+app.post('/api/seo/audit',requireAuth,limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
+  const target=String(req.body?.url||'').trim().slice(0,2048);
+  if(!target)return res.status(400).json({error:'Enter a website URL to audit.'});
+  try{
+    const audit=await crawlWebsite(target);
+    const next=structuredClone(state);
+    next.seoAudits=Array.isArray(next.seoAudits)?next.seoAudits:[];
+    next.seoAudits.unshift(audit);
+    next.seoAudits=next.seoAudits.slice(0,20);
+    next.activity.unshift({message:'Technical SEO audit completed for '+audit.target+' · '+audit.pagesCrawled+' pages crawled · '+audit.issues.length+' findings',at:audit.startedAt});
+    await saveState(next);
+    res.json({ok:true,audit});
+  }catch(error){
+    const message=String(error.message||'SEO audit failed').slice(0,300);
+    res.status(400).json({error:message});
+  }
 });
 
 app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60*60*1000),aiDailyBudget,async(req,res)=>{
