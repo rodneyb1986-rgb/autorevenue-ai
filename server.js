@@ -19,7 +19,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -102,7 +102,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -271,6 +271,92 @@ async function requireAuth(req, res, next) {
     req.sessionToken = token; next();
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
+
+function normalizeCustomerEmail(value) { return String(value || '').trim().toLowerCase().slice(0, 254); }
+function sha256(value) { return crypto.createHash('sha256').update(String(value)).digest('hex'); }
+async function sendCustomerMagicLink(email, rawToken) {
+  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) throw new Error('Customer email delivery is not configured.');
+  let base;
+  try { base = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { throw new Error('Customer portal base URL is not configured.'); }
+  if (!['https:', 'http:'].includes(base.protocol)) throw new Error('Invalid customer portal base URL.');
+  const link = base.origin + '/customer-portal.html?token=' + encodeURIComponent(rawToken);
+  const html = '<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;line-height:1.6;color:#172033"><h2>Your secure sign-in link</h2><p>Use the button below to access your AutoRevenue AI customer portal. This link expires in 15 minutes and can only be used once.</p><p><a href="' + link + '" style="display:inline-block;padding:12px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px">Sign in securely</a></p><p>If you did not request this email, you can ignore it.</p></div>';
+  const response = await fetch('https://api.resend.com/emails', { method:'POST', headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'}, body:JSON.stringify({from:process.env.EMAIL_FROM,to:[email],subject:'Your AutoRevenue AI sign-in link',html}) });
+  const result = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error('Email provider returned HTTP ' + response.status);
+}
+async function customerSession(req, res, next) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(401).json({error:'Please sign in again.'});
+  const hash = sha256(token), now = Date.now();
+  const record = (state.customerSessions || []).find(x => x.tokenHash === hash && Date.parse(x.expiresAt) > now);
+  if (!record) return res.status(401).json({error:'Please sign in again.'});
+  req.customerEmail = record.email;
+  req.customerSessionHash = hash;
+  next();
+}
+app.get('/', (req,res) => res.sendFile(path.join(PUBLIC,'marketing.html')));
+app.get('/admin', (req,res) => res.sendFile(path.join(PUBLIC,'index.html')));
+app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
+  const email = normalizeCustomerEmail(req.body?.email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
+  const eligible = (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
+    (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
+  if (eligible) {
+    const raw = crypto.randomBytes(32).toString('hex');
+    const next = structuredClone(state);
+    next.customerLoginTokens = (next.customerLoginTokens || []).filter(x => Date.parse(x.expiresAt) > Date.now() && !x.usedAt).slice(-100);
+    next.customerLoginTokens.push({tokenHash:sha256(raw),email,expiresAt:new Date(Date.now()+15*60*1000).toISOString(),createdAt:new Date().toISOString(),usedAt:null});
+    await saveState(next);
+    try { await sendCustomerMagicLink(email,raw); }
+    catch (error) { console.error('Customer sign-in email failed:',error.message); }
+  }
+  // Same response whether or not an account exists; do not disclose account membership.
+  res.json({ok:true,message:'If this email matches an eligible customer account, a secure sign-in link will arrive shortly.'});
+});
+app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1000), async (req,res) => {
+  const raw = String(req.body?.token || '');
+  if (!/^[a-f0-9]{64}$/i.test(raw)) return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
+  const hash = sha256(raw), next = structuredClone(state);
+  const record = (next.customerLoginTokens || []).find(x => x.tokenHash === hash && !x.usedAt && Date.parse(x.expiresAt) > Date.now());
+  if (!record) return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
+  record.usedAt = new Date().toISOString();
+  const token = crypto.randomBytes(32).toString('hex');
+  next.customerSessions = (next.customerSessions || []).filter(x => Date.parse(x.expiresAt) > Date.now()).slice(-500);
+  next.customerSessions.push({tokenHash:sha256(token),email:record.email,createdAt:new Date().toISOString(),expiresAt:new Date(Date.now()+30*24*60*60*1000).toISOString()});
+  await saveState(next);
+  res.json({token,expiresIn:30*24*60*60});
+});
+app.get('/api/customer/account', customerSession, (req,res) => {
+  const email = req.customerEmail;
+  const orders = (state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid').map(o => ({
+    id:o.id,productName:o.productName || 'Purchase',createdAt:o.createdAt || '',paymentStatus:o.paymentStatus,
+    amountTotal:o.amountTotal,currency:o.currency,
+    downloadUrl:o.deliveryToken && (state.products || []).some(p => p.id === o.productId && p.type === 'digital' && p.deliveryContent) ? '/download/'+encodeURIComponent(o.deliveryToken) : null
+  }));
+  const subscriptions = (state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === email).map(x => ({
+    productName:x.productName || 'Subscription',status:x.status || 'unknown',currentPeriodEnd:x.currentPeriodEnd || null,cancelAtPeriodEnd:Boolean(x.cancelAtPeriodEnd)
+  }));
+  res.json({email,orders,subscriptions});
+});
+app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
+  try {
+    const stripe = getStripeClient();
+    const ids = [...new Set((state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === req.customerEmail && o.customerId).map(o => o.customerId)
+      .concat((state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === req.customerEmail && x.customerId).map(x => x.customerId)))];
+    if (ids.length !== 1) return res.status(409).json({error:ids.length ? 'Billing access needs support because this email is linked to more than one billing customer.' : 'No Stripe billing account was found for this email.'});
+    const base = new URL(String(process.env.APP_BASE_URL || '').trim());
+    const portal = await stripe.billingPortal.sessions.create({customer:ids[0],return_url:base.origin+'/customer-portal.html'});
+    res.json({url:portal.url});
+  } catch (error) { console.error('Customer billing portal error:',error.message); res.status(503).json({error:'Billing management is not available yet. Please contact support.'}); }
+});
+app.post('/api/customer/logout', customerSession, async (req,res) => {
+  const next = structuredClone(state);
+  next.customerSessions = (next.customerSessions || []).filter(x => x.tokenHash !== req.customerSessionHash);
+  await saveState(next);
+  res.json({ok:true});
+});
+
 app.get('/api/health', (req, res) => res.json({
   ok: true, app: 'AutoRevenue AI', version: '2.0.0',
   authConfigured: Boolean(process.env.ADMIN_PASSWORD),
