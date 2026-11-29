@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
+const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -14,10 +15,11 @@ const PUBLIC = path.join(__dirname, 'public');
 const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
 const attempts = new Map();
+const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [],
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -136,6 +138,7 @@ function cleanState(value) {
       .filter(row => row && typeof row === 'object' && !Array.isArray(row));
   }
   const settings = v.settings && typeof v.settings === 'object' && !Array.isArray(v.settings) ? v.settings : {};
+  out.googleOAuth = v.googleOAuth && typeof v.googleOAuth === 'object' ? sanitizeJson(v.googleOAuth) : null;
   out.settings = {
     niche: String(settings.niche || '').slice(0, 160),
     monthlyGoal: Number.isFinite(Number(settings.monthlyGoal)) ? Math.max(0, Math.min(Number(settings.monthlyGoal), 100000000)) : 500,
@@ -949,7 +952,36 @@ app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
   let legacyKeyConfigured=false;
   try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);legacyKeyConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
   const managedOidcConfigured=Boolean(process.env.GCP_WORKLOAD_IDENTITY_PROVIDER&&process.env.GCP_SERVICE_ACCOUNT_EMAIL&&process.env.GOOGLE_APPLICATION_CREDENTIALS);
-  res.json({ok:true,searchConsole:{configured:managedOidcConfigured||legacyKeyConfigured,authMode:managedOidcConfigured?'Render managed Google OIDC':legacyKeyConfigured?'Service-account JSON key':'Not configured',siteUrl:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'',serviceAccountAccessRequired:true},pageSpeed:{configured:true,apiKeyConfigured:Boolean(process.env.GOOGLE_PAGESPEED_API_KEY),mode:'Google PageSpeed Insights API'}});
+  const oauthConfigured=Boolean(state.googleOAuth?.refreshTokenEncrypted&&process.env.GOOGLE_OAUTH_CLIENT_ID&&process.env.GOOGLE_OAUTH_CLIENT_SECRET);
+  res.json({ok:true,searchConsole:{configured:managedOidcConfigured||legacyKeyConfigured||oauthConfigured,authMode:oauthConfigured?'Google account OAuth':managedOidcConfigured?'Render managed Google OIDC':legacyKeyConfigured?'Service-account JSON key':'Not configured',oauthClientConfigured:Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID&&process.env.GOOGLE_OAUTH_CLIENT_SECRET),oauthConnected:oauthConfigured,siteUrl:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'',serviceAccountAccessRequired:!oauthConfigured},pageSpeed:{configured:true,apiKeyConfigured:Boolean(process.env.GOOGLE_PAGESPEED_API_KEY),mode:'Google PageSpeed Insights API'}});
+});
+function googleOAuthRedirectUri(){
+  const base=String(process.env.APP_BASE_URL||'').trim();
+  if(!base)throw new Error('APP_BASE_URL must be set to the test service URL before connecting Google.');
+  const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
+  return url.origin+'/api/seo/google/callback';
+}
+app.get('/api/seo/google/connect',requireAuth,(req,res)=>{
+  if(!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET)return res.status(503).json({error:'Add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to the test Render service first.'});
+  try{
+    const stateToken=crypto.randomBytes(32).toString('hex');
+    googleOAuthStates.set(stateToken,{sessionHash:crypto.createHash('sha256').update(req.sessionToken).digest('hex'),expiresAt:Date.now()+10*60*1000});
+    res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:googleOAuthRedirectUri(),state:stateToken})});
+  }catch(error){res.status(400).json({error:error.message});}
+});
+app.get('/api/seo/google/callback',async(req,res)=>{
+  const stateToken=String(req.query.state||''),pending=googleOAuthStates.get(stateToken);
+  googleOAuthStates.delete(stateToken);
+  if(!pending||pending.expiresAt<Date.now())return res.status(400).send('Google connection expired. Sign in to AutoRevenue AI and try Connect Google again.');
+  try{
+    if(req.query.error)throw new Error('Google authorization was cancelled or denied.');
+    if(!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET)throw new Error('Google OAuth client credentials are not configured.');
+    const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:googleOAuthRedirectUri()});
+    const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
+    const next=structuredClone(state);next.googleOAuth={refreshTokenEncrypted:encrypted,connectedAt:new Date().toISOString(),scope:'webmasters.readonly'};
+    await saveState(next);
+    res.redirect('/?google_oauth=connected#seo');
+  }catch(error){console.error('Google Search Console OAuth callback failed:',error.message);res.status(400).send('Google connection failed: '+String(error.message||'OAuth error').slice(0,250)+'. Return to AutoRevenue AI and try again.');}
 });
 app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
   const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
@@ -958,7 +990,12 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
   const startDate=String(req.body?.startDate||new Date(Date.now()-31*86400000).toISOString().slice(0,10));
   if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||startDate>endDate)return res.status(400).json({error:'Choose a valid date range.'});
   try{
-    const report=await searchConsoleReport({serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
+    let accessToken=null;
+    if(state.googleOAuth?.refreshTokenEncrypted){
+      const refreshToken=decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET);
+      accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+    }
+    const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
     const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
     next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
     await saveState(next);res.json({ok:true,report});
