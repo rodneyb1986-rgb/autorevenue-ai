@@ -142,6 +142,24 @@ $('#seo-build-strategy-report').addEventListener('click',async()=>{
  catch(error){status.textContent=error.message}
  finally{button.disabled=false}
 });
+
+$('#seo-build-growth-plan').addEventListener('click',async()=>{
+ const button=$('#seo-build-growth-plan'),status=$('#seo-growth-plan-status'),box=$('#seo-growth-plan');
+ if(!latestSeoAudit?.id){status.textContent='Run a technical audit first.';return}
+ button.disabled=true;status.textContent='SEO Super Agent is analyzing crawl evidence, Search Console opportunities and PageSpeed data…';
+ try{
+  const data=await api('/api/seo/agent/build-growth-plan',{method:'POST',body:JSON.stringify({auditId:latestSeoAudit.id})});
+  const r=data.report;
+  const escList=(items)=>'<ul>'+((items||[]).map(x=>'<li>'+esc(x)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
+  box.innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
+   '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
+   '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
+  status.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No site changes were made.';
+  await loadSeoReportHistory();
+ }catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
+});
+
 function renderSeoStrategyReport(r){
  const box=$('#seo-strategy-report');if(!box)return;
  const list=(items,fn)=>'<ul>'+((items||[]).map(fn).join('')||'<li>None recorded.</li>')+'</ul>';
