@@ -11,6 +11,11 @@ const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+function stripeKeyMatchesMode(key, mode) {
+  if (!key || !['test', 'live'].includes(mode)) return false;
+  const prefixes = mode === 'live' ? ['sk_live_', 'rk_live_'] : ['sk_test_', 'rk_test_'];
+  return prefixes.some(prefix => key.startsWith(prefix));
+}
 const PUBLIC = path.join(__dirname, 'public');
 const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
@@ -35,8 +40,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   try {
     if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook is not configured.');
     const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
-    const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
-    if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) return res.status(503).send('Stripe mode and secret key do not match.');
+    if (!stripeKeyMatchesMode(process.env.STRIPE_SECRET_KEY, stripeMode)) return res.status(503).send('Stripe mode and secret key do not match.');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
     const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
     signatureVerified = true;
@@ -391,7 +395,7 @@ app.get('/api/health', (req, res) => res.json({
   ok: true, app: 'AutoRevenue AI', version: '2.1.0',
   authConfigured: Boolean(process.env.ADMIN_PASSWORD),
   stripeMode: String(process.env.STRIPE_MODE || 'test').trim().toLowerCase(),
-  stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith(String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() === 'live' ? 'sk_live_' : 'sk_test_')),
+  stripeConfigured: stripeKeyMatchesMode(process.env.STRIPE_SECRET_KEY, String(process.env.STRIPE_MODE || 'test').trim().toLowerCase()),
   stripeWebhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
   emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
   aiConfigured: Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL),
@@ -450,8 +454,7 @@ async function sendDigitalDeliveryEmail(order) {
 function getStripeClient() {
   if (!process.env.STRIPE_SECRET_KEY) throw new Error('Stripe is not configured. Add STRIPE_SECRET_KEY in Render.');
   const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
-  const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
-  if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) throw new Error('Stripe mode and secret key do not match.');
+  if (!stripeKeyMatchesMode(process.env.STRIPE_SECRET_KEY, stripeMode)) throw new Error('Stripe mode and secret key do not match.');
   return new Stripe(process.env.STRIPE_SECRET_KEY);
 }
 async function getStripeTransactionSnapshot(stripe) {
