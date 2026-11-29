@@ -19,7 +19,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -102,7 +102,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -1079,6 +1079,23 @@ app.post('/api/seo/agent/create-data-tasks',requireAuth,limited('seo-data-tasks'
   await saveState(next);res.json({ok:true,created,candidates:candidates.length,total:next.agentTasks.length});
 });
 
+app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-report',4,60*60*1000),async(req,res)=>{
+  const target=String(req.body?.target||'').trim().slice(0,2048);
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)|| (state.seoAudits||[]).find(x=>x.target===target);
+  if(!audit)return res.status(400).json({error:'Run a technical SEO audit first.'});
+  const host=new URL(audit.target).hostname;
+  const gsc=(state.seoSearchConsoleReports||[]).find(x=>String(x.siteUrl||'').includes(host))||(state.seoSearchConsoleReports||[])[0]||null;
+  const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
+  const issues=[...(audit.issues||[])];
+  const rank={Critical:4,High:3,Medium:2,Low:1};
+  const grouped=new Map();
+  for(const issue of issues){const key=issue.code||'other';const row=grouped.get(key)||{code:key,severity:issue.severity||'Low',urls:[],evidence:issue.message||''};row.severity=(rank[issue.severity]||0)>(rank[row.severity]||0)?issue.severity:row.severity;if(issue.url&&row.urls.length<8&&!row.urls.includes(issue.url))row.urls.push(issue.url);grouped.set(key,row);}
+  const findings=[...grouped.values()].sort((a,b)=>(rank[b.severity]||0)-(rank[a.severity]||0)).map(x=>({...x,likelyImpact:x.severity==='Critical'||x.severity==='High'?'May affect crawling, indexation or important page quality; validate affected template coverage.':'May reduce page clarity or crawler understanding; impact is not quantified.',confidence:'Observed technical crawl finding',recommendedFix:'Inspect the affected template and representative URLs, correct the underlying cause, then validate on staging before release.'}));
+  if(speed?.opportunities?.length)findings.push(...speed.opportunities.slice(0,5).map(x=>({code:'pagespeed_'+(x.id||'opportunity'),severity:'Medium',urls:[speed.url],evidence:String(x.title||x.description||'Lighthouse opportunity'),likelyImpact:'Potential mobile lab performance improvement; not field-user evidence.',confidence:'Observed Lighthouse lab finding',recommendedFix:'Inspect the affected resource and implement only if the proposed change is supported by the page architecture.'})));
+  const gscSummary=gsc?{siteUrl:gsc.siteUrl||'Configured property',startDate:gsc.startDate||null,endDate:gsc.endDate||null,clicks:gsc.totals?.clicks??null,impressions:gsc.totals?.impressions??null,ctr:gsc.totals?.ctr??null,averagePosition:gsc.totals?.position??null,queryRows:(gsc.queryRows||[]).length,pageRows:(gsc.pageRows||[]).length}:null;
+  const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),target:audit.target,scope:{crawlDate:audit.startedAt||null,pagesSampled:audit.pagesCrawled||0,coverage:audit.coverageNote||'Limited crawl; full-site coverage not established.',sources:['Same-host technical crawler',...(gsc?['Google Search Console']:[]),...(speed?['Google PageSpeed Insights mobile Lighthouse']:[])],limitations:['Crawler coverage is limited to the pages sampled.','Rendering, server/CDN logs, GA4, hreflang, sitemap completeness and verified Googlebot behavior were not independently verified unless explicitly included in source data.',...(gsc?[]:['No matching verified Search Console report was available.']),...(speed?[]:['No matching PageSpeed report was available.'])]},executiveFindings:findings.slice(0,5),findings,implementationPlan:findings.slice(0,10).map((f,i)=>({order:i+1,task:f.recommendedFix,affectedUrls:f.urls,owner:'Site owner/developer',dependency:'Confirm root cause and affected template',effort:'Estimate after code review',approvalRequired:true,stagingTest:'Re-run crawl and relevant validation against staging',rollback:'Revert the isolated template/configuration change if validation regresses.'})),measurementPlan:[{baseline:'Capture current crawl findings and available Search Console metrics before changes.',kpi:'Affected issue count, valid indexed pages, clicks, impressions and CTR where available.',source:'Repeat technical crawl and Google Search Console',window:'Compare equivalent complete date windows; account for reporting delay and seasonality.',expectedDirection:'Fewer verified technical issues and stable or improving search metrics; no outcome guaranteed.',recheck:'After each approved release and again after an appropriate search recrawl period.'}],unverified:['Actual rankings, search volume, backlinks, revenue attribution and conversion rates were not measured by this report.','Field Core Web Vitals may be unavailable; Lighthouse lab data is not a substitute.'],googleSearchConsole:gscSummary,pagespeed:speed?{url:speed.url,performanceScore:speed.performanceScore??null,metrics:speed.metrics||{},fieldData:speed.fieldData||null}:null};
+  const next=structuredClone(state);next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];next.seoStrategyReports.unshift(report);next.seoStrategyReports=next.seoStrategyReports.slice(0,20);next.activity.unshift({message:'Built evidence-based six-part SEO strategy report for '+audit.target,at:report.createdAt});await saveState(next);res.json({ok:true,report});
+});
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
