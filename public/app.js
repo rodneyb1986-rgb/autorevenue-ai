@@ -53,10 +53,19 @@ async function loadSeoIntegrations(){
  try{
   const data=await api('/api/seo/integrations/status');
   const g=data.searchConsole||{};
-  $('#seo-gsc-connection').textContent=g.configured?'Google service account configured · '+(g.siteUrl||'Choose a property below')+' · Property access will be verified on report request':'Not connected · Add GOOGLE_SERVICE_ACCOUNT_JSON in Render and grant its email access to your Search Console property.';
+  $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
+  $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
+  $('#seo-google-connect').disabled=!g.oauthClientConfigured;
+  $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
   if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
  }catch(error){$('#seo-gsc-connection').textContent=error.message}
 }
+$('#seo-google-connect').addEventListener('click',async()=>{
+ const button=$('#seo-google-connect'),status=$('#seo-google-connect-status');
+ button.disabled=true;status.textContent='Opening Google authorization…';
+ try{const data=await api('/api/seo/google/connect');window.location.assign(data.url)}
+ catch(error){status.textContent=error.message;button.disabled=false}
+});
 function renderSearchConsole(report){
  const pct=(Number(report.ctr||0)*100).toFixed(2)+'%';
  const metrics=[['Clicks',Math.round(report.clicks||0).toLocaleString()],['Impressions',Math.round(report.impressions||0).toLocaleString()],['CTR',pct],['Average position',report.averagePosition==null?'—':Number(report.averagePosition).toFixed(1)]];
