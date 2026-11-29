@@ -342,9 +342,24 @@ app.get('/api/customer/account', customerSession, (req,res) => {
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
     const stripe = getStripeClient();
-    const ids = [...new Set((state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === req.customerEmail && o.customerId).map(o => o.customerId)
-      .concat((state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === req.customerEmail && x.customerId).map(x => x.customerId)))];
-    if (ids.length !== 1) return res.status(409).json({error:ids.length ? 'Billing access needs support because this email is linked to more than one billing customer.' : 'No Stripe billing account was found for this email.'});
+    const matchingOrders = (state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === req.customerEmail);
+    const matchingSubs = (state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === req.customerEmail);
+    let ids = [...new Set(matchingOrders.filter(o => o.customerId).map(o => o.customerId)
+      .concat(matchingSubs.filter(x => x.customerId).map(x => x.customerId)))];
+    if (ids.length > 1) return res.status(409).json({error:'Billing access needs support because this email is linked to more than one billing customer.'});
+    // One-time Checkout payments may not create a Stripe Customer. Recover an existing
+    // customer by the verified email, or create one only after the owner has signed in
+    // and explicitly pressed Manage billing.
+    if (ids.length === 0) {
+      const found = await stripe.customers.list({email:req.customerEmail,limit:10});
+      if (found.data.length > 1) return res.status(409).json({error:'Multiple Stripe customer records use this email. Please contact support so billing access can be matched safely.'});
+      const customer = found.data[0] || await stripe.customers.create({email:req.customerEmail,metadata:{source:'autorevenue_customer_portal'}});
+      ids = [customer.id];
+      const next = structuredClone(state);
+      for (const order of next.orders || []) if (normalizeCustomerEmail(order.customerEmail) === req.customerEmail && !order.customerId) order.customerId = customer.id;
+      for (const sub of next.subscriptions || []) if (normalizeCustomerEmail(sub.customerEmail) === req.customerEmail && !sub.customerId) sub.customerId = customer.id;
+      await saveState(next);
+    }
     const base = new URL(String(process.env.APP_BASE_URL || '').trim());
     const portal = await stripe.billingPortal.sessions.create({customer:ids[0],return_url:base.origin+'/customer-portal.html'});
     res.json({url:portal.url});
