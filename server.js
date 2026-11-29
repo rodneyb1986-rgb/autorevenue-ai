@@ -19,7 +19,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], leads: [], suppliers: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -104,7 +104,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'leads', 'suppliers', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -698,116 +698,6 @@ app.get('/api/state/export', requireAuth, (req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="autorevenue-ai-backup-' + stamp + '.json"');
   res.send(JSON.stringify(state, null, 2));
 });
-// Public lead intake: explicit consent, honeypot and rate limit. Leads are never shared automatically.
-
-app.post('/api/public/seo-checkout', limited('public-seo-checkout', 8, 60 * 60 * 1000), async (req, res) => {
-  try {
-    const body = req.body || {};
-    if (String(body.websiteTrap || '').trim()) return res.status(200).json({ ok: true });
-    const offers = {
-      audit: { name: 'SEO Growth Audit', amount: 4900, mode: 'payment', description: 'One-time SEO audit review, priority findings and action plan.' },
-      optimization: { name: 'SEO Optimization', amount: 9900, mode: 'subscription', description: 'Monthly keyword research, on-page recommendations and progress report.' },
-      premium: { name: 'Premium SEO Management', amount: 19900, mode: 'subscription', description: 'Monthly expanded SEO monitoring, competitor research, content recommendations and strategy report.' }
-    };
-    const offer = offers[String(body.offer || '')];
-    const businessName = String(body.businessName || '').trim().slice(0, 120);
-    const website = String(body.businessWebsite || '').trim().slice(0, 300);
-    const contactName = String(body.contactName || '').trim().slice(0, 120);
-    const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
-    const notes = String(body.notes || '').trim().slice(0, 500);
-    if (!offer) return res.status(400).json({ error: 'Choose a valid SEO service.' });
-    if (businessName.length < 2 || contactName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter your business name, contact name and valid email.' });
-    let parsedWebsite; try { parsedWebsite = new URL(website); } catch { return res.status(400).json({ error: 'Enter a valid website starting with https://.' }); }
-    if (!['http:', 'https:'].includes(parsedWebsite.protocol)) return res.status(400).json({ error: 'Enter a valid website starting with https://.' });
-    const stripe = getStripeClient();
-    let parsedBaseUrl;
-    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' }); }
-    if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) return res.status(503).json({ error: 'Checkout is temporarily unavailable. Please contact us.' });
-    const baseUrl = parsedBaseUrl.origin;
-    const session = await stripe.checkout.sessions.create({
-      mode: offer.mode,
-      line_items: [{ price_data: { currency: 'usd', product_data: { name: offer.name, description: offer.description }, unit_amount: offer.amount, ...(offer.mode === 'subscription' ? { recurring: { interval: 'month' } } : {}) }, quantity: 1 }],
-      customer_email: email,
-      client_reference_id: email,
-      success_url: baseUrl + '/seo-services.html?paid=1&session_id={CHECKOUT_SESSION_ID}',
-      cancel_url: baseUrl + '/seo-services.html?cancelled=1',
-      allow_promotion_codes: true,
-      billing_address_collection: 'auto',
-      metadata: { productId: 'seo-service-' + body.offer, productName: offer.name, productType: 'service', businessName, website, contactName, notes }
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, url: session.url, sessionId: session.id, mode: session.mode });
-  } catch (error) {
-    console.error('Public SEO checkout creation failed:', error.message);
-    res.status(502).json({ error: 'We could not start checkout. Please try again or contact us.' });
-  }
-});
-
-app.post('/api/public/leads', limited('public-lead', 4, 60 * 60 * 1000), async (req, res) => {
-  try {
-    const body = req.body || {};
-    if (String(body.website || '').trim()) return res.status(200).json({ ok: true, message: 'Request received.' });
-    const name = String(body.name || '').trim().slice(0, 120);
-    const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
-    const phone = String(body.phone || '').trim().slice(0, 40);
-    const zip = String(body.zip || '').trim().slice(0, 10);
-    const equipment = String(body.equipment || '').trim().slice(0, 100);
-    const model = String(body.model || '').trim().slice(0, 120);
-    const attachment = String(body.attachment || '').trim().slice(0, 160);
-    const timeline = String(body.timeline || '').trim().slice(0, 80);
-    const details = String(body.details || '').trim().slice(0, 1500);
-    const source = String(body.source || 'Direct').trim().slice(0, 100);
-    const utmSource = String(body.utmSource || '').trim().slice(0, 100);
-    const utmMedium = String(body.utmMedium || '').trim().slice(0, 100);
-    const utmCampaign = String(body.utmCampaign || '').trim().slice(0, 120);
-
-    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{5}(-\d{4})?$/.test(zip)) return res.status(400).json({ error: 'Enter your name, a valid email address and a 5-digit ZIP code.' });
-    if (!attachment || !timeline || !['Immediately','Within 30 days','1–3 months','Just researching'].includes(timeline)) return res.status(400).json({ error: 'Choose an attachment and purchase timeline.' });
-    if (body.consent !== true) return res.status(400).json({ error: 'Consent is required so we can respond to your request.' });
-    const score = (phone ? 15 : 0) + (equipment ? 20 : 0) + (model ? 15 : 0) + (timeline === 'Immediately' ? 35 : timeline === 'Within 30 days' ? 25 : timeline === '1–3 months' ? 15 : 5) + (attachment ? 15 : 0);
-    // Schedule an internal reminder only; this never sends an email or shares buyer data.
-    const followUpDate = new Date();
-    followUpDate.setDate(followUpDate.getDate() + (timeline === 'Immediately' ? 0 : timeline === 'Within 30 days' ? 1 : timeline === '1–3 months' ? 3 : 7));
-    const followUpAt = followUpDate.toISOString().slice(0, 10);
-    const lead = { id: crypto.randomUUID(), name, email, phone, zip, equipment, model, attachment, timeline, details, source, utmSource, utmMedium, utmCampaign, consent: true, consentText: 'Agreed to be contacted about this request and to have details shared with a matched equipment supplier if one is found.', score, status: score >= 70 ? 'Qualified' : 'New', followUpAt, followUpNote: '', referralStatus: 'Unmatched', matchedSupplierId: '', sharingApprovedAt: '', createdAt: new Date().toISOString() };
-    const next = structuredClone(state);
-    next.leads = Array.isArray(next.leads) ? next.leads : [];
-    next.leads.unshift(lead);
-    next.leads = next.leads.slice(0, 500);
-    next.activity.unshift({ message: 'New equipment buyer lead received (' + lead.status + ')', at: lead.createdAt });
-    await saveState(next);
-    res.status(201).json({ ok: true, message: 'Your request has been received. We will review your equipment details.' });
-  } catch (error) { console.error('Public lead intake failed:', error.message); res.status(500).json({ error: 'We could not save your request. Please try again.' }); }
-});
-app.get('/api/leads', requireAuth, (req, res) => res.json({ leads: state.leads || [] }));
-app.patch('/api/leads/:id', requireAuth, async (req, res) => {
-  const allowed = ['New','Qualified','Contacted','Converted','Closed'];
-  const next = structuredClone(state), lead = (next.leads || []).find(x => x.id === req.params.id);
-  if (!lead) return res.status(404).json({ error: 'Lead not found.' });
-  if (req.body?.status !== undefined) { const status = String(req.body.status); if (!allowed.includes(status)) return res.status(400).json({ error: 'Invalid lead status.' }); lead.status = status; }
-  if (req.body?.followUpAt !== undefined) { const value = String(req.body.followUpAt || ''); if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return res.status(400).json({ error: 'Follow-up date must be YYYY-MM-DD.' }); lead.followUpAt = value; }
-  if (req.body?.followUpNote !== undefined) lead.followUpNote = String(req.body.followUpNote || '').trim().slice(0, 500);
-  if (req.body?.sharingApproved === true) { if (lead.consent !== true) return res.status(409).json({ error: 'Buyer consent is not recorded.' }); lead.sharingApprovedAt = new Date().toISOString(); }
-  if (req.body?.matchedSupplierId !== undefined) { const supplierId = String(req.body.matchedSupplierId || ''); if (supplierId && !(next.suppliers || []).some(x => x.id === supplierId && x.status === 'Active')) return res.status(400).json({ error: 'Select an active supplier.' }); lead.matchedSupplierId = supplierId; lead.referralStatus = supplierId ? 'Candidate' : 'Unmatched'; }
-  if (req.body?.referralStatus !== undefined) { const allowedReferral = ['Unmatched','Candidate','Approved to Share','Sent','Accepted','Rejected','Converted','Fee Received']; const value = String(req.body.referralStatus); if (!allowedReferral.includes(value)) return res.status(400).json({ error: 'Invalid referral status.' }); if (['Approved to Share','Sent','Accepted','Converted','Fee Received'].includes(value) && !lead.sharingApprovedAt) return res.status(409).json({ error: 'Approve buyer-information sharing first.' }); lead.referralStatus = value; }
-  if (req.body?.referralFeeReceived !== undefined) { const amount = Number(req.body.referralFeeReceived); if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) return res.status(400).json({ error: 'Enter a valid referral payment amount.' }); if (lead.referralStatus !== 'Converted') return res.status(409).json({ error: 'Mark the referral Converted before recording received payment.' }); if (lead.referralFeeReceivedAt) return res.status(409).json({ error: 'Referral payment has already been recorded.' }); lead.referralFeeReceived = amount; lead.referralFeeReceivedAt = new Date().toISOString(); next.revenue.unshift({ id: crypto.randomUUID(), type: 'Income', amount, source: 'Verified referral fee received · Lead ' + lead.id, date: new Date().toISOString().slice(0,10), referralLeadId: lead.id, recordedAt: new Date().toISOString() }); lead.referralStatus = 'Fee Received'; }
-  lead.updatedAt = new Date().toISOString(); await saveState(next); res.json({ ok: true, lead });
-});
-app.get('/api/suppliers', requireAuth, (req, res) => res.json({ suppliers: state.suppliers || [] }));
-app.post('/api/suppliers', requireAuth, async (req, res) => {
-  const b = req.body || {}, name = String(b.name || '').trim().slice(0,160);
-  if (!name) return res.status(400).json({ error: 'Supplier name is required.' });
-  const supplier = { id: crypto.randomUUID(), name, contactName: String(b.contactName || '').trim().slice(0,120), email: String(b.email || '').trim().slice(0,254), phone: String(b.phone || '').trim().slice(0,40), website: String(b.website || '').trim().slice(0,300), zipCodes: String(b.zipCodes || '').split(/[\s,;]+/).filter(x => /^\d{5}$/.test(x)).slice(0,100), regions: String(b.regions || '').trim().slice(0,300), equipment: String(b.equipment || '').trim().slice(0,300), attachments: String(b.attachments || '').trim().slice(0,300), feeModel: ['fixed','percent','negotiated'].includes(b.feeModel) ? b.feeModel : 'negotiated', feeAmount: Math.max(0, Math.min(100000, Number(b.feeAmount) || 0)), agreementStatus: b.agreementStatus === 'Agreed' ? 'Agreed' : 'Pending', status: 'Active', createdAt: new Date().toISOString() };
-  const next = structuredClone(state); next.suppliers.unshift(supplier); await saveState(next); res.status(201).json({ supplier });
-});
-app.patch('/api/suppliers/:id', requireAuth, async (req, res) => {
-  const next = structuredClone(state), supplier = (next.suppliers || []).find(x => x.id === req.params.id);
-  if (!supplier) return res.status(404).json({ error: 'Supplier not found.' });
-  if (req.body?.status !== undefined) { if (!['Active','Inactive'].includes(req.body.status)) return res.status(400).json({ error: 'Invalid supplier status.' }); supplier.status = req.body.status; }
-  if (req.body?.agreementStatus !== undefined) { if (!['Pending','Agreed'].includes(req.body.agreementStatus)) return res.status(400).json({ error: 'Invalid agreement status.' }); supplier.agreementStatus = req.body.agreementStatus; }
-  supplier.updatedAt = new Date().toISOString(); await saveState(next); res.json({ supplier });
-});
-app.get('/api/leads/follow-ups', requireAuth, (req, res) => { const today = new Date().toISOString().slice(0,10); res.json({ leads: (state.leads || []).filter(x => x.followUpAt && x.followUpAt <= today && !['Closed','Converted'].includes(x.status)) }); });
 app.get('/api/state', requireAuth, (req, res) => res.json(state));
 app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
   try {
@@ -950,22 +840,16 @@ app.post('/api/opportunities/analyze', requireAuth, limited('opportunity-analysi
 let automationCycleRunning = false;
 function buildAutomationSnapshot(source) {
   const now = Date.now();
-  const leads = Array.isArray(source.leads) ? source.leads : [];
   const orders = Array.isArray(source.orders) ? source.orders : [];
   const approvals = Array.isArray(source.approvals) ? source.approvals : [];
   const revenue = Array.isArray(source.revenue) ? source.revenue : [];
-  const dueLeads = leads.filter(x => x.followUpAt && new Date(x.followUpAt + 'T23:59:59').getTime() <= now && !['Converted','Closed'].includes(x.status));
   const failedDeliveries = orders.filter(x => x.paymentStatus === 'paid' && x.deliveryToken && x.deliveryEmailStatus !== 'sent');
   const pendingApprovals = approvals.filter(x => x.status === 'Pending');
-  const unmatchedLeads = leads.filter(x => !x.matchedSupplierId && !['Converted','Closed'].includes(x.status));
-  const activeSuppliers = (source.suppliers || []).filter(x => x.status === 'Active');
   const income = revenue.filter(x => x.type === 'Income').reduce((n,x)=>n+Math.max(0,Number(x.amount)||0),0);
   const expenses = revenue.filter(x => x.type === 'Expense').reduce((n,x)=>n+Math.max(0,Number(x.amount)||0),0);
   const tasks = [];
-  for (const lead of dueLeads.slice(0,50)) tasks.push({type:'lead_follow_up', title:'Buyer follow-up due: '+(lead.name||'New lead'), detail:'Review the buyer request and prepare a response manually.', recordId:lead.id, action:'manual_review'});
   for (const order of failedDeliveries.slice(0,50)) tasks.push({type:'delivery_attention', title:'Digital delivery needs attention', detail:'Paid order '+String(order.id||'').slice(0,32)+' · inspect delivery status and use the manual retry control if appropriate.', recordId:order.id, action:'manual_review'});
   for (const approval of pendingApprovals.slice(0,50)) tasks.push({type:'approval', title:'Approval waiting: '+(approval.title||'External action'), detail:'Review and decide in the Approval Queue.', recordId:approval.id, action:'approval_required'});
-  for (const lead of unmatchedLeads.slice(0,50)) tasks.push({type:'supplier_match', title:'Review supplier match: '+(lead.name||'Buyer lead'), detail:activeSuppliers.length?'Compare active supplier coverage; sharing still requires buyer consent and your approval.':'Add an appropriate supplier before matching this lead.',recordId:lead.id,action:'manual_review'});
   const latestOptimization = (Array.isArray(source.optimizationReports) ? source.optimizationReports : []).slice().sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0))[0];
   const savedOpportunities = Array.isArray(source.opportunities) ? source.opportunities : [];
   const campaigns = Array.isArray(source.campaigns) ? source.campaigns : [];
@@ -997,18 +881,14 @@ function buildAutomationSnapshot(source) {
   const priorityRules = {
     delivery_attention:{base:95,impact:'Protects a paid customer order',effort:'Low–medium',risk:'Customer-impacting'},
     approval:{base:75,impact:'Unblocks a pending decision',effort:'Low',risk:'Requires owner decision'},
-    lead_follow_up:{base:65,impact:'May recover a qualified buyer opportunity',effort:'Low',risk:'Requires manual review'},
-    supplier_match:{base:40,impact:'May improve lead fulfilment potential',effort:'Medium',risk:'Buyer consent required before sharing'},
     revenue_experiment:{base:70,impact:'Advances a measurable revenue experiment',effort:'Low–medium',risk:'Validate assumptions; owner approval for paid or external actions'},
     measurement:{base:50,impact:'Improves evidence quality for revenue decisions',effort:'Low',risk:'No external action'}
   };
   const rankedTasks = tasks.map(task => {
     const rule = priorityRules[task.type] || {base:30,impact:'Needs review',effort:'Unknown',risk:'Review required'};
-    const lead = task.type==='lead_follow_up' || task.type==='supplier_match' ? leads.find(x=>String(x.id)===String(task.recordId)) : null;
-    const dueTime = lead?.followUpAt ? new Date(lead.followUpAt+'T23:59:59').getTime() : null;
-    const overdueDays = Number.isFinite(dueTime) && dueTime!==null ? Math.max(0,Math.floor((now-dueTime)/86400000)) : 0;
+    const overdueDays = 0;
     const recommendationBoost = task.recommendationPriority==='High'?10:task.recommendationPriority==='Low'?-10:0;
-    const score = Math.min(100,Math.max(0,rule.base + Math.min(20,overdueDays*4) + (lead && Number(lead.score)>=80 ? 5 : 0) + recommendationBoost));
+    const score = Math.min(100,Math.max(0,rule.base + Math.min(20,overdueDays*4) + recommendationBoost));
     return {...task,priorityScore:score,priorityBand:score>=85?'Critical':score>=65?'High':score>=45?'Medium':'Low',impact:rule.impact,effort:rule.effort,risk:rule.risk,overdueDays,priorityReason:overdueDays?'Follow-up is '+overdueDays+' day(s) overdue.':rule.impact+'.'};
   }).sort((x,y)=>y.priorityScore-x.priorityScore);
   return {
@@ -1018,14 +898,12 @@ function buildAutomationSnapshot(source) {
       content:{status:'ready',items:(source.content||[]).length,detail:'Draft assets are stored; publishing remains a separate authorized action.'},
       campaigns:{status:'ready',items:(source.campaigns||[]).length,detail:'Campaign plans and entered performance are available for review.'},
       commerce:{status:'ready',items:orders.length,detail:failedDeliveries.length+' paid digital orders need delivery review.'},
-      buyerLeads:{status:dueLeads.length?'attention':'ready',items:leads.length,due:dueLeads.length,detail:dueLeads.length+' follow-ups due or overdue.'},
-      suppliers:{status:unmatchedLeads.length?'attention':'ready',items:activeSuppliers.length,unmatched:unmatchedLeads.length,detail:'Supplier matching is advisory; external sharing is never automatic.'},
       revenue:{status:'ready',income:Number(income.toFixed(2)),expenses:Number(expenses.toFixed(2)),net:Number((income-expenses).toFixed(2)),detail:'Totals use saved ledger entries only; projections are excluded.'},
       optimization:{status:'ready',items:(source.optimizationReports||[]).length,detail:'Optimization reports remain advisory and rely on recorded data.'},
       approvals:{status:pendingApprovals.length?'attention':'ready',items:pendingApprovals.length,detail:pendingApprovals.length+' decisions waiting.'}
     },
     tasks:rankedTasks.slice(0,100),
-    counts:{tasks:tasks.length,dueLeads:dueLeads.length,failedDeliveries:failedDeliveries.length,pendingApprovals:pendingApprovals.length,unmatchedLeads:unmatchedLeads.length}
+    counts:{tasks:tasks.length,failedDeliveries:failedDeliveries.length,pendingApprovals:pendingApprovals.length}
   };
 }
 
