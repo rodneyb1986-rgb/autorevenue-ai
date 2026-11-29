@@ -1045,6 +1045,40 @@ app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-task
   await saveState(next);res.json({ok:true,created,total:next.agentTasks.length});
 });
 
+app.post('/api/seo/agent/create-data-tasks',requireAuth,limited('seo-data-tasks',5,60*60*1000),async(req,res)=>{
+  const gsc=(state.seoSearchConsoleReports||[])[0]||null;
+  const speed=(state.seoPageSpeedReports||[])[0]||null;
+  if(!gsc&&!speed)return res.status(400).json({error:'Fetch a Search Console report or run a PageSpeed test first.'});
+  const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+  const existing=new Set(next.agentTasks.map(x=>x.fingerprint).filter(Boolean));
+  const candidates=[];
+  for(const row of (gsc?.queryRows||[])){
+    const impressions=Number(row.impressions)||0,ctr=Number(row.ctr)||0,position=Number(row.position)||0;
+    if(impressions>=100&&ctr<0.02&&position>=1&&position<=20){
+      candidates.push({type:'seo_search_opportunity',title:'Improve search result CTR for: '+String(row.query||'query').slice(0,120),detail:'Search Console evidence: '+impressions+' impressions, '+Number(row.clicks||0)+' clicks, '+(ctr*100).toFixed(2)+'% CTR, average position '+position.toFixed(1)+'. Review the matching landing page, search intent, title and meta description. Identify the page from the page report before proposing edits; do not assume the query-to-page mapping.',url:null,priorityScore:Math.min(88,55+Math.round(Math.log10(impressions)*8)),confidence:'observed',source:'Search Console'});
+    }
+  }
+  for(const row of (gsc?.pageRows||[])){
+    const impressions=Number(row.impressions)||0,position=Number(row.position)||0,ctr=Number(row.ctr)||0;
+    if(impressions>=100&&position>20){
+      candidates.push({type:'seo_page_visibility',title:'Review low-visibility page: '+String(row.page||'page').slice(0,120),detail:'Search Console evidence: '+impressions+' impressions, '+Number(row.clicks||0)+' clicks, average position '+position.toFixed(1)+', CTR '+(ctr*100).toFixed(2)+'%. Inspect indexation, intent alignment, content depth and internal links. Validate the cause before recommending changes.',url:row.page||null,priorityScore:Math.min(82,48+Math.round(Math.log10(impressions)*8)),confidence:'observed',source:'Search Console'});
+    }
+  }
+  for(const item of (speed?.opportunities||[]).slice(0,8)){
+    candidates.push({type:'seo_pagespeed_opportunity',title:'Resolve PageSpeed opportunity: '+String(item.title||item.id).slice(0,140),detail:'Mobile Lighthouse reported: '+String(item.description||item.displayValue||'Opportunity detected').slice(0,900)+'. Review the audit evidence and affected resources, prepare a proposed implementation and a repeat-test validation plan. This is a lab finding, not field Core Web Vitals.',url:speed.url||null,priorityScore:65,confidence:'observed',source:'PageSpeed Insights'});
+  }
+  let created=0;const now=new Date().toISOString();
+  for(const item of candidates){
+    const fingerprint=crypto.createHash('sha256').update([item.type,item.title,item.url||'',item.detail.split('.').slice(0,2).join('.')].join('|')).digest('hex');
+    if(existing.has(fingerprint))continue;
+    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:item.type,title:item.title,detail:item.detail+' Source: '+item.source+'. Prepare a low-cost proposed fix, success check and rollback notes. Do not edit or publish the website; owner approval is required.',recordId:null,action:null,priorityScore:item.priorityScore,priorityBand:item.priorityScore>=75?'High':'Medium',requiresApproval:true,confidence:item.confidence,effort:'Review required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null});
+    existing.add(fingerprint);created++;
+  }
+  next.agentTasks=next.agentTasks.slice(0,500);
+  next.activity.unshift({message:'SEO Agent converted latest Search Console and PageSpeed evidence into '+created+' approval-required tasks.',at:now});
+  await saveState(next);res.json({ok:true,created,candidates:candidates.length,total:next.agentTasks.length});
+});
+
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
