@@ -135,8 +135,25 @@ $('#seo-create-tasks').addEventListener('click',async()=>{
 });
 
 let latestSeoAudit=null;
+$('#seo-build-strategy-report').addEventListener('click',async()=>{
+ const button=$('#seo-build-strategy-report'),status=$('#seo-strategy-report-status');if(!latestSeoAudit?.id){status.textContent='Run a technical audit first.';return}
+ button.disabled=true;status.textContent='Building scope, findings, implementation, measurement and evidence limitations…';
+ try{const data=await api('/api/seo/agent/build-audit-report',{method:'POST',body:JSON.stringify({auditId:latestSeoAudit.id})});renderSeoStrategyReport(data.report);status.textContent='Six-part report saved. All proposed changes remain approval-required.'}
+ catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
+});
+function renderSeoStrategyReport(r){
+ const box=$('#seo-strategy-report');if(!box)return;
+ const list=(items,fn)=>'<ul>'+((items||[]).map(fn).join('')||'<li>None recorded.</li>')+'</ul>';
+ box.innerHTML='<article class="record"><div><strong>1. Scope and evidence</strong><p>'+esc(r.target)+' · '+esc(r.scope.pagesSampled)+' pages sampled · '+esc(r.scope.crawlDate||'Crawl date unavailable')+'</p><p>'+esc(r.scope.coverage)+'</p><small>Sources: '+esc((r.scope.sources||[]).join(', '))+'</small></div></article>'+
+ '<article class="record"><div><strong>2. Executive findings</strong>'+list(r.executiveFindings,x=>'<li><b>'+esc(x.severity)+' · '+esc(x.code)+'</b>: '+esc(x.evidence)+'</li>')+'</div></article>'+
+ '<article class="record"><div><strong>3. Findings and recommended fixes</strong>'+list(r.findings,x=>'<li><b>'+esc(x.severity)+' · '+esc(x.code)+'</b><br>'+esc(x.evidence)+'<br><small>URLs: '+esc((x.urls||[]).join(', ')||'Not specified')+' · Confidence: '+esc(x.confidence)+'</small><br>'+esc(x.recommendedFix)+'</li>')+'</div></article>'+
+ '<article class="record"><div><strong>4. Implementation plan</strong>'+list(r.implementationPlan,x=>'<li><b>'+esc(x.order)+'. '+esc(x.task)+'</b><br><small>Owner: '+esc(x.owner)+' · Effort: '+esc(x.effort)+' · Approval required: Yes</small><br>Staging: '+esc(x.stagingTest)+'<br>Rollback: '+esc(x.rollback)+'</li>')+'</div></article>'+
+ '<article class="record"><div><strong>5. Measurement plan</strong>'+list(r.measurementPlan,x=>'<li>Baseline: '+esc(x.baseline)+'<br>KPI: '+esc(x.kpi)+'<br>Source/window: '+esc(x.source)+' · '+esc(x.window)+'<br>Recheck: '+esc(x.recheck)+'</li>')+'</div></article>'+
+ '<article class="record"><div><strong>6. Unverified items and data needed</strong>'+list(r.unverified.concat(r.scope.limitations||[]),x=>'<li>'+esc(x)+'</li>')+'</div></article>';
+}
 function renderSeoAudit(audit){
- latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;
+ latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;$('#seo-build-strategy-report').disabled=false;
  const counts=audit.counts||{};
  $('#seo-audit-summary').innerHTML=[['Pages crawled',audit.pagesCrawled||0],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]].map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
  $('#seo-audit-coverage').textContent=audit.coverageNote||'';
