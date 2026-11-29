@@ -8,9 +8,13 @@ Move AutoRevenue from separate AI tools toward an approval-first revenue operati
 
 SEO-related agent tasks must follow [`SEO_AGENT_STANDARD.md`](./SEO_AGENT_STANDARD.md). The task planner injects this technical SEO guidance when a task title, detail, or type identifies SEO/search visibility work. This is planning guidance only: audits require evidence and coverage disclosure, and production changes remain approval-gated.
 
+## Current permission boundary
+
+The current application supports research, analysis, planning, internal drafts, and approval queue preparation. Publishing, customer contact, buyer-data sharing, purchases, paid services, and other external actions remain disabled unless separately implemented and explicitly approved. A setting labelled approval-first does not itself grant permission to execute an external action.
+
 ## Core agent loop
 
-1. **Observe** — read permitted workspace data: opportunities, campaigns, content, buyer leads, suppliers, golf partnerships, orders, delivery status, approvals, and recorded revenue/expenses.
+1. **Observe** — read permitted workspace data: opportunities, campaigns, content, golf partnerships, orders, delivery status, approvals, and recorded revenue/expenses.
 2. **Interpret** — identify bottlenecks, deadlines, incomplete records, failed workflows, and evidence-supported opportunities.
 3. **Prioritize** — rank tasks by expected value, confidence, effort, urgency, risk, and dependencies.
 4. **Plan** — create a measurable plan with owner, due date, prerequisites, success metric, cost estimate, confidence, and stop condition.
