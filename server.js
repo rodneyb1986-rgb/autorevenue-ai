@@ -1197,6 +1197,61 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
   const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),target:audit.target,scope:{crawlDate:audit.startedAt||null,pagesSampled:audit.pagesCrawled||0,coverage:audit.coverageNote||'Limited crawl; full-site coverage not established.',sources:['Same-host technical crawler',...(gsc?['Google Search Console']:[]),...(speed?['Google PageSpeed Insights mobile Lighthouse']:[])],limitations:['Crawler coverage is limited to the pages sampled.','Rendering, server/CDN logs, GA4, hreflang, sitemap completeness and verified Googlebot behavior were not independently verified unless explicitly included in source data.',...(gsc?[]:['No matching verified Search Console report was available.']),...(speed?[]:['No matching PageSpeed report was available.'])]},executiveFindings:findings.slice(0,5),findings,implementationPlan:findings.slice(0,10).map((f,i)=>({order:i+1,task:f.recommendedFix,affectedUrls:f.urls,owner:'Site owner/developer',dependency:'Confirm root cause and affected template',effort:'Estimate after code review',approvalRequired:true,stagingTest:'Re-run crawl and relevant validation against staging',rollback:'Revert the isolated template/configuration change if validation regresses.'})),measurementPlan:[{baseline:'Capture current crawl findings and available Search Console metrics before changes.',kpi:'Affected issue count, valid indexed pages, clicks, impressions and CTR where available.',source:'Repeat technical crawl and Google Search Console',window:'Compare equivalent complete date windows; account for reporting delay and seasonality.',expectedDirection:'Fewer verified technical issues and stable or improving search metrics; no outcome guaranteed.',recheck:'After each approved release and again after an appropriate search recrawl period.'}],unverified:['Actual rankings, search volume, backlinks, revenue attribution and conversion rates were not measured by this report.','Field Core Web Vitals may be unavailable; Lighthouse lab data is not a substitute.'],googleSearchConsole:gscSummary,pagespeed:speed?{url:speed.url,performanceScore:speed.performanceScore??null,metrics:speed.metrics||{},fieldData:speed.fieldData||null}:null};
   const next=structuredClone(state);next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];next.seoStrategyReports.unshift(report);next.seoStrategyReports=next.seoStrategyReports.slice(0,20);next.activity.unshift({message:'Built evidence-based six-part SEO strategy report for '+audit.target,at:report.createdAt});await saveState(next);res.json({ok:true,report});
 });
+
+app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan',4,60*60*1000),aiDailyBudget,async(req,res)=>{
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId);
+  if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so the agent has verified site evidence.'});
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the test service OpenAI settings.'});
+  const host=new URL(audit.target).hostname;
+  const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
+  const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
+  const evidence={
+    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',
+    pages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,internalLinkCount:(p.internalLinks||[]).length,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
+    crawlFindings:(audit.issues||[]).slice(0,60),
+    searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
+    pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
+  };
+  try{
+    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
+    const prompt='Create an actionable SEO growth plan from this evidence. Identify technical fixes, Search Console query opportunities, content briefs, internal-link improvements, measurement experiments, and missing evidence. For each action include: category (technical|ctr|content|internal_links|performance|measurement|research), title, rationale, evidence (quote actual supplied values/URLs or say hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (3-5 concrete steps), validation (measurable check), kpi, approvalRequired true. Content briefs must name a supplied query or clearly label topic as a hypothesis; include search intent hypothesis, suggested outline, and internal link targets only from supplied pages. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 12 actions. Do not claim keyword search volume. Evidence follows:\n'+JSON.stringify(evidence);
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:3200});
+    let raw=completion.choices?.[0]?.message?.content?.trim()||'';
+    raw=raw.replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'');
+    const plan=JSON.parse(raw);
+    if(!Array.isArray(plan.actions))throw new Error('The AI response did not contain an actions list.');
+    const safeText=(v,max=1200)=>String(v??'').slice(0,max);
+    const actions=plan.actions.slice(0,12).map(a=>({
+      category:['technical','ctr','content','internal_links','performance','measurement','research'].includes(a.category)?a.category:'research',
+      title:safeText(a.title,180),rationale:safeText(a.rationale),evidence:safeText(a.evidence),
+      affectedUrls:Array.isArray(a.affectedUrls)?a.affectedUrls.filter(u=>evidence.pages.some(p=>p.url===u)).slice(0,8):[],
+      priority:['Critical','High','Medium','Low'].includes(a.priority)?a.priority:'Medium',
+      confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',
+      effort:['S','M','L'].includes(a.effort)?a.effort:'M',
+      expectedImpact:safeText(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,5).map(x=>safeText(x,500)):[],
+      validation:safeText(a.validation),kpi:safeText(a.kpi),approvalRequired:true
+    })).filter(a=>a.title&&a.steps.length);
+    const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+    const existing=new Set(next.agentTasks.map(t=>t.fingerprint).filter(Boolean));const now=new Date().toISOString();let created=0;
+    for(const a of actions){
+      const fingerprint=crypto.createHash('sha256').update(['seo_super_agent',host,a.category,a.title,a.affectedUrls.join(',')].join('|')).digest('hex');
+      if(existing.has(fingerprint))continue;
+      const score=({Critical:96,High:82,Medium:60,Low:35}[a.priority]||50)+(a.confidence==='High'?4:a.confidence==='Low'?-8:0);
+      next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_'+a.category,title:a.title,
+        detail:a.rationale+'\nEvidence: '+a.evidence+'\nAffected URLs: '+(a.affectedUrls.join(', ')||'Not established')+'\nSteps:\n- '+a.steps.join('\n- ')+'\nValidation: '+a.validation+'\nKPI: '+a.kpi+'\nExpected impact: '+a.expectedImpact+'\nEffort: '+a.effort+'. Owner approval required before implementation or publication.',
+        recordId:audit.id,action:null,priorityScore:Math.max(1,Math.min(100,score)),priorityBand:a.priority,requiresApproval:true,confidence:a.confidence,effort:a.effort,status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,seoBrief:a});
+      existing.add(fingerprint);created++;
+    }
+    next.agentTasks=next.agentTasks.slice(0,500);
+    const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executiveSummary:safeText(plan.executiveSummary),dataGaps:Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,15).map(x=>safeText(x,500)):[],actions,createdTasks:created,evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)}};
+    next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];
+    next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
+    next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){console.error('SEO Super Agent growth plan failed:',error.message);res.status(502).json({error:'Could not build the SEO growth plan. Check AI configuration and test-service logs.'});}
+});
+
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
