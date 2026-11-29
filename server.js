@@ -388,9 +388,10 @@ app.post('/api/customer/logout', customerSession, async (req,res) => {
 });
 
 app.get('/api/health', (req, res) => res.json({
-  ok: true, app: 'AutoRevenue AI', version: '2.0.0',
+  ok: true, app: 'AutoRevenue AI', version: '2.1.0',
   authConfigured: Boolean(process.env.ADMIN_PASSWORD),
-  stripeTestConfigured: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith('sk_test_')),
+  stripeMode: String(process.env.STRIPE_MODE || 'test').trim().toLowerCase(),
+  stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith(String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() === 'live' ? 'sk_live_' : 'sk_test_')),
   stripeWebhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
   emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
   aiConfigured: Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL),
@@ -557,10 +558,12 @@ app.post('/api/commerce/orders/:orderId/resend-email', requireAuth, limited('del
 app.get('/api/commerce/checkout-session', requireAuth, limited('checkout-verify', 30, 60 * 60 * 1000), async (req, res) => {
   try {
     const sessionId = String(req.query.session_id || '').trim();
-    if (!/^cs_test_[A-Za-z0-9_]+$/.test(sessionId)) return res.status(400).json({ error: 'A valid Stripe test checkout session ID is required.' });
+    const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
+    const sessionPrefix = stripeMode === 'live' ? 'cs_live_' : 'cs_test_';
+    if (!['test', 'live'].includes(stripeMode) || !sessionId.startsWith(sessionPrefix) || !/^cs_(test|live)_[A-Za-z0-9_]+$/.test(sessionId)) return res.status(400).json({ error: 'Checkout session ID does not match the configured Stripe mode.' });
     const stripe = getStripeClient();
     const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['subscription'] });
-    if (session.livemode) return res.status(403).json({ error: 'Live-mode checkout sessions are not accepted by this test service.' });
+    if (Boolean(session.livemode) !== (stripeMode === 'live')) return res.status(403).json({ error: 'Checkout session mode does not match the configured Stripe mode.' });
     const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
     if (!paid) return res.json({ ok: true, verified: false, paymentStatus: session.payment_status || 'pending', order: null });
     const next = structuredClone(state);
@@ -602,10 +605,10 @@ app.get('/api/commerce/checkout-session', requireAuth, limited('checkout-verify'
       await sendDigitalDeliveryEmail(order);
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, verified: true, paymentStatus: order.paymentStatus, order });
+    res.json({ ok: true, verified: true, paymentStatus: order.paymentStatus, order, stripeMode });
   } catch (error) {
     console.error('Stripe checkout verification failed:', error.message);
-    res.status(502).json({ error: 'Could not verify this Stripe test checkout. Check the session ID, Stripe test key, and Render logs.' });
+    res.status(502).json({ error: 'Could not verify this Stripe checkout. Check the session ID, Stripe mode, key, and Render logs.' });
   }
 });
 
@@ -616,7 +619,7 @@ app.get('/api/stripe/transactions', requireAuth, limited('stripe-transactions', 
     res.json({ ok: true, ...snapshot });
   } catch (error) {
     console.error('Stripe transaction history failed:', error.message);
-    res.status(502).json({ error: 'Could not load Stripe test transaction history. Check the Stripe test key and Render logs.' });
+    res.status(502).json({ error: 'Could not load Stripe transaction history. Check the configured Stripe key and Render logs.' });
   }
 });
 app.get('/download/:token', (req, res) => {
@@ -671,7 +674,7 @@ app.post('/api/commerce/checkout', requireAuth, limited('checkout', 30, 60 * 60 
     if (!product) return res.status(404).json({ error: 'Active product not found.' });
     const stripe = getStripeClient();
     let parsedBaseUrl;
-    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' }); }
+    try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI production URL in Render.' }); }
     if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' });
     const baseUrl = parsedBaseUrl.origin;
     const session = await stripe.checkout.sessions.create({
@@ -690,7 +693,7 @@ app.post('/api/commerce/checkout', requireAuth, limited('checkout', 30, 60 * 60 
       shipping_address_collection: product.type === 'physical' ? { allowed_countries: ['US'] } : undefined,
       metadata: { productId: product.id, productName: product.name, productType: product.type, billing: product.billing }
     });
-    res.json({ url: session.url, sessionId: session.id, mode: session.mode, testMode: true });
+    res.json({ url: session.url, sessionId: session.id, mode: session.mode, testMode: String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() !== 'live' });
   } catch (error) { console.error('Stripe checkout creation failed:', error.message); res.status(502).json({ error: error.message || 'Could not create Stripe Checkout session.' }); }
 });
 app.post('/api/commerce/portal', requireAuth, async (req, res) => {
