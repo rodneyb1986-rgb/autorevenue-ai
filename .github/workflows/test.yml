@@ -26,5 +26,6 @@ jobs:
           node --check public/app.js
           node --check lib/seo-crawler.js
           node --check lib/seo-google.js
+          node --check lib/seo-google-oauth.js
       - name: Run tests
         run: npm test
