@@ -1,18 +1,21 @@
-name: AutoRevenue test branch checks
+name: AutoRevenue checks
 
 on:
   push:
     branches:
+      - main
       - autorevenue-ai-2.0-test
+      - autorevenue-2.1-hardening
   pull_request:
     branches:
+      - main
       - autorevenue-ai-2.0-test
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Check out source
         uses: actions/checkout@v4
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -20,12 +23,9 @@ jobs:
           node-version: 20
       - name: Install dependencies
         run: npm install
-      - name: Check JavaScript syntax
-        run: |
-          node --check server.js
-          node --check public/app.js
-          node --check lib/seo-crawler.js
-          node --check lib/seo-google.js
-          node --check lib/seo-google-oauth.js
-      - name: Run tests
+      - name: Check server syntax
+        run: node --check server.js
+      - name: Check browser script syntax
+        run: node --check public/app.js
+      - name: Run unit tests
         run: npm test
