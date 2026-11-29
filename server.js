@@ -32,7 +32,9 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   try {
     if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook is not configured.');
-    if (!process.env.STRIPE_SECRET_KEY.startsWith('sk_test_')) return res.status(503).send('Live Stripe keys are disabled in this build.');
+    const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
+    const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
+    if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) return res.status(503).send('Stripe mode and secret key do not match.');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
     const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
     const next = structuredClone(state);
@@ -433,7 +435,9 @@ async function sendDigitalDeliveryEmail(order) {
 }
 function getStripeClient() {
   if (!process.env.STRIPE_SECRET_KEY) throw new Error('Stripe is not configured. Add STRIPE_SECRET_KEY in Render.');
-  if (!process.env.STRIPE_SECRET_KEY.startsWith('sk_test_')) throw new Error('Only Stripe test-mode keys are accepted by this build.');
+  const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
+  const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
+  if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) throw new Error('Stripe mode and secret key do not match.');
   return new Stripe(process.env.STRIPE_SECRET_KEY);
 }
 async function getStripeTransactionSnapshot(stripe) {
