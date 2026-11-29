@@ -520,7 +520,7 @@ async function getStripeTransactionSnapshot(stripe) {
     note: 'Payouts are transfers of Stripe funds, not additional sales. Unmatched items may reflect webhook timing, older than the 100-record retrieval window, or payments created outside this app.'
   };
   return {
-    mode: 'test',
+    mode: String(process.env.STRIPE_MODE || 'test').trim().toLowerCase(),
     currency: 'USD',
     reconciliation,
     balance: {
