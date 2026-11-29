@@ -30,6 +30,8 @@ app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false }));
 // Stripe webhooks require the unmodified request body for signature verification.
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+  let claimedEventId = null;
+  let signatureVerified = false;
   try {
     if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook is not configured.');
     const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
@@ -37,6 +39,11 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
     if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) return res.status(503).send('Stripe mode and secret key do not match.');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
     const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
+    signatureVerified = true;
+    if (!pool) return res.status(503).send('Persistent storage is required for safe webhook processing.');
+    claimedEventId = event.id;
+    const claim = await pool.query(`INSERT INTO autorevenue_ai_stripe_events (event_id, event_type, status, created_at, updated_at) VALUES ($1, $2, 'processing', now(), now()) ON CONFLICT (event_id) DO UPDATE SET status = 'processing', updated_at = now() WHERE autorevenue_ai_stripe_events.status = 'failed' OR (autorevenue_ai_stripe_events.status = 'processing' AND autorevenue_ai_stripe_events.updated_at < now() - interval '10 minutes') RETURNING event_id`, [event.id, event.type]);
+    if (!claim.rowCount) return res.json({ received: true, duplicate: true });
     const next = structuredClone(state);
     const now = new Date().toISOString();
     if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
@@ -93,10 +100,15 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         await sendDigitalDeliveryEmail(paidOrder);
       }
     }
+    await pool.query("UPDATE autorevenue_ai_stripe_events SET status = 'processed', processed_at = now(), updated_at = now() WHERE event_id = $1", [claimedEventId]);
     res.json({ received: true });
   } catch (error) {
+    if (claimedEventId && pool) {
+      try { await pool.query("UPDATE autorevenue_ai_stripe_events SET status = 'failed', last_error = $2, updated_at = now() WHERE event_id = $1 AND status <> 'processed'", [claimedEventId, String(error.message || 'Webhook processing failed').slice(0, 500)]); }
+      catch (ledgerError) { console.error('Stripe event ledger update failed:', ledgerError.message); }
+    }
     console.error('Stripe webhook error:', error.message);
-    res.status(400).send('Webhook signature verification failed.');
+    res.status(signatureVerified ? 500 : 400).send(signatureVerified ? 'Webhook processing failed; Stripe may retry.' : 'Webhook signature verification failed.');
   }
 });
 app.use(express.json({ limit: '1mb' }));
@@ -159,6 +171,7 @@ async function initStorage() {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
@@ -702,7 +715,12 @@ app.get('/api/state', requireAuth, (req, res) => res.json(state));
 app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
   try {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ error: 'Invalid workspace data.' });
-    await saveState(req.body); res.json({ ok: true, updatedAt: new Date().toISOString() });
+    const incoming = cleanState(req.body);
+    // Browser state saves must never overwrite records owned by server-side workflows.
+    const serverOwned = ['automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports'];
+    for (const key of serverOwned) incoming[key] = state[key];
+    incoming.googleOAuth = state.googleOAuth;
+    await saveState(incoming); res.json({ ok: true, updatedAt: new Date().toISOString() });
   } catch (error) { console.error('State save failed:', error.message); res.status(500).json({ error: 'Could not save workspace data.' }); }
 });
 app.post('/api/ai/test', requireAuth, limited('ai-test', 3, 10 * 60 * 1000), aiDailyBudget, async (req, res) => {
