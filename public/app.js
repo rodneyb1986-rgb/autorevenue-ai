@@ -120,6 +120,12 @@ $('#seo-competitor-run').addEventListener('click',async()=>{
  catch(error){box.textContent=error.message}
  finally{button.disabled=false}
 });
+$('#seo-data-tasks').addEventListener('click',async()=>{
+ const button=$('#seo-data-tasks'),status=$('#seo-data-task-status');button.disabled=true;status.textContent='Converting observed Google data into prioritized tasks…';
+ try{const data=await api('/api/seo/agent/create-data-tasks',{method:'POST',body:JSON.stringify({})});status.textContent=data.created+' new approval tasks created from '+data.candidates+' evidence items. Open Agent Tasks to plan them.'}
+ catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
+});
 $('#seo-create-tasks').addEventListener('click',async()=>{
  if(!latestSeoAudit?.id)return;
  const button=$('#seo-create-tasks'),status=$('#seo-task-status');button.disabled=true;status.textContent='Creating approval-required tasks…';
