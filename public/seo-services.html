@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Purchase SEO audit and monthly SEO services from AutoRevenue AI. Transparent pricing and secure Stripe checkout.">
+<title>SEO Services & Checkout | AutoRevenue AI</title>
+<style>
+:root{color-scheme:dark;--bg:#080e19;--panel:#111d30;--line:#29415f;--text:#edf4ff;--muted:#a8bad2;--accent:#78e8ef;--accent2:#a8c6ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#142a42 0,transparent 38%),var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:980px;margin:auto;padding:38px 18px 64px}.brand{font-weight:800;letter-spacing:.04em;color:var(--accent)}h1{font-size:clamp(2rem,6vw,3.4rem);line-height:1.08;margin:12px 0}p{color:var(--muted)}.intro{max-width:700px;margin-bottom:28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:24px 0}.plan{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px}.plan h2{font-size:1.2rem;margin:0}.price{font-size:2rem;font-weight:850;margin:12px 0 2px}.plan ul{padding-left:20px;color:var(--muted);min-height:90px}.plan button,form button{width:100%;border:0;border-radius:12px;padding:14px;background:linear-gradient(110deg,var(--accent),var(--accent2));color:#061222;font-weight:800;font-size:1rem;cursor:pointer}
+form{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;max-width:680px;margin-top:26px}form h2{margin-top:0}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:block;color:var(--muted);font-size:.9rem}input,select,textarea{width:100%;margin:6px 0 12px;padding:13px;border-radius:10px;border:1px solid var(--line);background:#091425;color:var(--text);font:inherit}textarea{min-height:80px}.full{grid-column:1/-1}.fine{font-size:.85rem}.status{padding:12px;border-radius:10px;background:#0b2630;color:#b9f8ee;margin:12px 0;display:none}.trap{position:absolute;left:-10000px}button:disabled{opacity:.6;cursor:wait}
+@media(max-width:560px){.fields{grid-template-columns:1fr}.full{grid-column:auto}}
+</style></head>
+<body><main>
+<div class="brand">AUTOREVENUE AI</div>
+<h1>SEO services that turn search visibility into opportunity.</h1>
+<p class="intro">Choose a service, tell us about your business, and complete secure checkout. Your order is recorded after Stripe confirms payment. Website edits and publishing are never made without your approval.</p>
+<div class="grid">
+<article class="plan"><h2>SEO Growth Audit</h2><div class="price">$49</div><p>One-time payment</p><ul><li>Audit review</li><li>Priority SEO findings</li><li>Practical action plan</li></ul><button type="button" data-offer="audit">Choose $49 audit</button></article>
+<article class="plan"><h2>SEO Optimization</h2><div class="price">$99<span style="font-size:1rem">/mo</span></div><p>Monthly subscription</p><ul><li>Keyword research</li><li>On-page recommendations</li><li>Monthly progress report</li></ul><button type="button" data-offer="optimization">Choose $99/month</button></article>
+<article class="plan"><h2>Premium SEO Management</h2><div class="price">$199<span style="font-size:1rem">/mo</span></div><p>Monthly subscription</p><ul><li>Expanded SEO monitoring</li><li>Competitor research</li><li>Content recommendations and strategy report</li></ul><button type="button" data-offer="premium">Choose $199/month</button></article>
+</div>
+<form id="order-form"><h2>Business details & checkout</h2><p id="selected">Select a service above to begin.</p>
+<div class="fields">
+<label>Business name<input name="businessName" required maxlength="120" autocomplete="organization"></label>
+<label>Contact name<input name="contactName" required maxlength="120" autocomplete="name"></label>
+<label class="full">Business website<input name="businessWebsite" type="url" required placeholder="https://example.com"></label>
+<label class="full">Email for receipt and service updates<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<label class="full">What would you like us to focus on? (optional)<textarea name="notes" maxlength="500" placeholder="Products, services, locations or competitors to prioritize"></textarea></label>
+<label class="trap">Leave this field empty<input name="websiteTrap" tabindex="-1" autocomplete="off"></label>
+</div>
+<button id="pay" type="submit" disabled>Continue to secure Stripe checkout</button>
+<p class="fine">Payments are processed by Stripe. Monthly plans renew monthly until canceled. No guaranteed rankings or sales results. Any website changes require separate approval.</p>
+<div id="status" class="status" role="status"></div></form>
+</main>
+<script>
+const form=document.querySelector('#order-form'),selected=document.querySelector('#selected'),pay=document.querySelector('#pay'),status=document.querySelector('#status');let offer='';
+const labels={audit:'SEO Growth Audit — $49 one-time',optimization:'SEO Optimization — $99/month',premium:'Premium SEO Management — $199/month'};
+document.querySelectorAll('[data-offer]').forEach(b=>b.addEventListener('click',()=>{offer=b.dataset.offer;selected.textContent='Selected: '+labels[offer];pay.disabled=false;form.scrollIntoView({behavior:'smooth',block:'start'});}));
+const params=new URLSearchParams(location.search);
+if(params.get('cancelled')){status.style.display='block';status.textContent='Checkout was canceled. No payment was completed.';}
+if(params.get('paid')==='1'){status.style.display='block';status.textContent='Thank you. Stripe returned you from checkout. Your payment is being confirmed; we will email your receipt and next steps after confirmation.';}
+form.addEventListener('submit',async e=>{e.preventDefault();if(!offer)return;pay.disabled=true;pay.textContent='Connecting to Stripe…';status.style.display='none';
+try{const data=Object.fromEntries(new FormData(form).entries());data.offer=offer;const r=await fetch('/api/public/seo-checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Checkout could not start.');if(!j.url)throw new Error('Stripe did not return a checkout link.');location.assign(j.url);}
+catch(err){status.style.display='block';status.textContent=err.message;pay.disabled=false;pay.textContent='Continue to secure Stripe checkout';}});
+</script></body></html>
