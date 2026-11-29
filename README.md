@@ -42,3 +42,15 @@ External integrations and actual posting/affiliate transactions are not enabled 
 - AI endpoints fail closed with HTTP 503 when PostgreSQL is unavailable, because an in-memory counter cannot safely enforce a durable shared limit.
 - This is a request-count ceiling, not a guaranteed dollar-denominated cost ceiling. Token-level and dollar-budget enforcement remains a later control.
 - Run `npm test` to execute the built-in Node.js test suite.
+
+
+## 2.1 hardening changes
+
+- Stripe webhook event IDs are durably claimed in PostgreSQL before processing; duplicate deliveries are acknowledged without repeating order/revenue side effects. Failed processing is marked retryable, and completed events are retained for audit.
+- Browser workspace saves preserve server-owned records (orders, subscriptions, products, AI usage, automation history, agent tasks, customer tokens/sessions, SEO reports, and Google OAuth state) rather than accepting client overwrites.
+- The UI now describes the implemented approval-first permissions accurately. Research, analysis, planning, and internal drafts are supported; publishing, outreach, customer contact, data sharing, and spending remain gated.
+- The test branch is synchronized with the production removal of the equipment buyer lead/supplier finder. Historical database records are not deleted.
+
+## Verification notes
+
+Run `npm test` before release. A successful deploy and PostgreSQL startup probe verify service startup and persistence connectivity; they do not replace checkout, webhook, mobile-browser, or end-to-end acceptance tests. The daily AI request limit is not a guaranteed dollar spend cap. Configure model input/output rates to estimate costs, and keep the request ceiling conservative.
