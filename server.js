@@ -1505,16 +1505,19 @@ app.post('/api/agent/tasks/:id/result',requireAuth,async(req,res)=>{
 });
 
 app.patch('/api/agent/tasks/:id',requireAuth,async(req,res)=>{
-  const allowed=new Set(['In progress','Blocked','Dismissed']);
+  const allowed=new Set(['In progress','Blocked','Dismissed','Approved']);
   const status=String(req.body?.status||'');
-  if(!allowed.has(status))return res.status(400).json({error:'This update can only start, block, or dismiss a task. Completion requires a verified operation.'});
+  if(!allowed.has(status))return res.status(400).json({error:'Choose approve, start, block, or dismiss. Completion requires a verified result.'});
   const note=String(req.body?.note||'').trim().slice(0,500);
   const next=structuredClone(state),task=(next.agentTasks||[]).find(x=>x.id===req.params.id);
   if(!task)return res.status(404).json({error:'Agent task not found.'});
+  if(status==='Approved'&&!task.plan)return res.status(409).json({error:'Build and review the work plan before approving it.'});
   const now=new Date().toISOString();task.status=status;task.updatedAt=now;
+  if(status==='Approved'){task.ownerApprovedAt=now;task.ownerApprovalNote=note||'Owner approved the internal work plan.';}
+  if(status==='Dismissed'){task.ownerApprovedAt=null;task.ownerApprovalNote=null;}
   task.executionLog=Array.isArray(task.executionLog)?task.executionLog:[];
-  task.executionLog.unshift({at:now,event:'status_changed',status,note});
-  await saveState(next);res.json({ok:true,task});
+  task.executionLog.unshift({at:now,event:status==='Approved'?'owner_approved_plan':'status_changed',status,note:note||(status==='Approved'?'Owner approved the internal work plan.':'')});
+  await saveState(next);res.json({ok:true,task,approvalScope:status==='Approved'?'Internal plan only; steps marked approvalRequired still need separate approval.':null});
 });
 
 app.get('/api/automation/status', requireAuth, async (req,res) => {
