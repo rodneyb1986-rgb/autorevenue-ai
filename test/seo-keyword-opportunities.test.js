@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildKeywordOpportunities, scoreOpportunity } = require('../lib/seo-keyword-opportunities');
+const { buildKeywordOpportunities, scoreOpportunity, matchTopicToSearchConsole } = require('../lib/seo-keyword-opportunities');
 
 test('keyword opportunities use observed Search Console data and rank by transparent priority score', () => {
   const result = buildKeywordOpportunities({
@@ -48,4 +48,20 @@ test('score helper clamps malformed or extreme inputs safely', () => {
   const score = scoreOpportunity({ impressions: 1e12, position: 1, ctr: 0 }, 0.5);
   assert.ok(score.priorityScore <= 80);
   assert.equal(score.priorityBand, 'High');
+});
+
+test('competitor topic validation uses observed Search Console queries and leaves unmatched topics unvalidated', () => {
+  const report = { startDate: '2026-11-01', endDate: '2026-11-28', queryRows: [
+    { query: 'hvac seo services', clicks: 12, impressions: 420, ctr: 0.028, position: 12.4 },
+    { query: 'plumbing repair', clicks: 5, impressions: 180, ctr: 0.027, position: 8.2 }
+  ] };
+  const matched = matchTopicToSearchConsole('HVAC SEO Services for Contractors', report);
+  assert.equal(matched.status, 'matched');
+  assert.equal(matched.matchedQueries[0].query, 'hvac seo services');
+  assert.equal(matched.source, 'Google Search Console');
+  assert.equal(matched.sourceRange, '2026-11-01 to 2026-11-28');
+  const unmatched = matchTopicToSearchConsole('Commercial Roofing Cost Guide', report);
+  assert.equal(unmatched.status, 'unvalidated');
+  assert.equal(unmatched.priorityScore, null);
+  assert.equal(unmatched.priorityBand, 'Unvalidated');
 });
