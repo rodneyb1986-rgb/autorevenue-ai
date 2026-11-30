@@ -72,3 +72,29 @@ test('technical SEO parser reads nested JSON-LD graph entities without false err
   assert.deepEqual(page.structuredDataTypes, ['Organization', 'Product']);
   assert.equal(page.issues.some(issue => issue.code === 'structured_data_review'), false);
 });
+
+test('broken internal link diagnostics identify HTTP errors and the linking pages', () => {
+  const { findBrokenInternalLinks } = require('../lib/seo-crawler');
+  const findings = findBrokenInternalLinks([
+    { url: 'https://example.com/', status: 200, internalLinks: ['https://example.com/missing', 'https://example.com/server-error'] },
+    { url: 'https://example.com/about', status: 200, internalLinks: ['https://example.com/missing'] },
+    { url: 'https://example.com/missing', status: 404, internalLinks: [] },
+    { url: 'https://example.com/server-error', status: 503, internalLinks: [] }
+  ]);
+  assert.equal(findings.length, 2);
+  const missing = findings.find(item => item.url.endsWith('/missing'));
+  assert.equal(missing.code, 'broken_internal_link');
+  assert.equal(missing.status, 404);
+  assert.deepEqual(missing.sourceUrls.sort(), ['https://example.com/', 'https://example.com/about']);
+  const serverError = findings.find(item => item.url.endsWith('/server-error'));
+  assert.equal(serverError.severity, 'High');
+});
+
+test('broken internal link diagnostics do not flag successful or uncrawled targets', () => {
+  const { findBrokenInternalLinks } = require('../lib/seo-crawler');
+  const findings = findBrokenInternalLinks([
+    { url: 'https://example.com/', status: 200, internalLinks: ['https://example.com/ok', 'https://example.com/not-crawled'] },
+    { url: 'https://example.com/ok', status: 200, internalLinks: [] }
+  ]);
+  assert.deepEqual(findings, []);
+});
