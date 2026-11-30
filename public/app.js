@@ -189,7 +189,7 @@ function renderSeoStrategyReport(r){
  '<article class="record"><div><strong>6. Unverified items and data needed</strong>'+list(r.unverified.concat(r.scope.limitations||[]),x=>'<li>'+esc(x)+'</li>')+'</div></article>';
 }
 function renderSeoAudit(audit){
- latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;$('#seo-build-strategy-report').disabled=false;
+ latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;$('#seo-build-strategy-report').disabled=false;$('#seo-build-growth-plan').disabled=false;
  const counts=audit.counts||{};
  const graph=audit.linkGraph||{};
  const summary=[['Pages crawled',audit.pagesCrawled||0],['Internal links found',graph.internalLinksDiscovered??'—'],['Unique link targets',graph.uniqueInternalTargets??'—'],['Sitemap pages crawled',graph.sitemapPagesCrawled??'—'],['Orphan pages',graph.orphanPages??'—'],['Broken internal links',graph.brokenInternalLinks??'—'],['Uncrawled link targets',graph.uncrawledInternalTargets??'—'],['Fetch errors',graph.fetchErrors??'—'],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]];
