@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
+const { buildKeywordResearch } = require('./lib/seo-keyword-research');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -20,7 +21,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -1021,6 +1022,21 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
     next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Search Console request failed').slice(0,300)});}
+});
+app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',8,60*60*1000),async(req,res)=>{
+  const website=String(req.body?.website||'').trim().slice(0,2048);
+  const seedTerms=Array.isArray(req.body?.seedTerms)?req.body.seedTerms.map(x=>String(x).trim().slice(0,120)).filter(Boolean).slice(0,20):[];
+  let host='';
+  if(website){try{const parsed=new URL(website);if(!['http:','https:'].includes(parsed.protocol))throw new Error();host=parsed.hostname.toLowerCase();}catch{return res.status(400).json({error:'Enter a valid website URL beginning with https:// or http://.'});}}
+  const matchesHost=value=>{try{return new URL(String(value).startsWith('sc-domain:')?'https://'+String(value).slice(10):value).hostname.toLowerCase()===host}catch{return false}};
+  const audit=host?(state.seoAudits||[]).find(x=>matchesHost(x.target)):null;
+  const report=host?(state.seoSearchConsoleReports||[]).find(x=>matchesHost(x.siteUrl)):null;
+  if(!report&&!audit&&!seedTerms.length)return res.status(400).json({error:'Run a site audit, fetch Search Console data, or enter one or more seed keywords to begin.'});
+  const result=buildKeywordResearch({report,audit,seedTerms});
+  const next=structuredClone(state);next.seoKeywordResearchReports=Array.isArray(next.seoKeywordResearchReports)?next.seoKeywordResearchReports:[];next.seoKeywordResearchReports.unshift(result);next.seoKeywordResearchReports=next.seoKeywordResearchReports.slice(0,20);
+  next.activity.unshift({message:'Built SEO keyword research workspace for '+(result.website||'seed terms'),at:result.generatedAt});next.activity=next.activity.slice(0,100);
+  await saveState(next);
+  res.json({ok:true,report:result});
 });
 app.post('/api/seo/pagespeed',requireAuth,limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
   const url=String(req.body?.url||'').trim().slice(0,2048);
