@@ -1379,7 +1379,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
   const next=structuredClone(state);next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];next.seoStrategyReports.unshift(report);next.seoStrategyReports=next.seoStrategyReports.slice(0,20);next.activity.unshift({message:'Built evidence-based six-part SEO strategy report for '+audit.target,at:report.createdAt});await saveState(next);res.json({ok:true,report});
 });
 
-app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan',4,60*60*1000),aiDailyBudget,async(req,res)=>{
+app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan',12,60*60*1000),aiDailyBudget,async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so the agent has verified site evidence.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the test service OpenAI settings.'});
