@@ -201,3 +201,28 @@ footer{padding:30px 0 14px;color:#8295b1}
 .seo-anchor{scroll-margin-top:145px}
 #seo-technical{scroll-margin-top:145px}
 @media(max-width:740px){.seo-workflow{top:0;margin-inline:-15px;padding:9px 15px 12px;background:#101b2d}.seo-overview{grid-template-columns:1fr;padding:14px}.seo-principles{grid-template-columns:1fr}.seo-anchor,#seo-technical{scroll-margin-top:65px}}
+
+/* Readable SEO indexing diagnostic report */
+.seo-diagnostics{margin-top:14px;padding:14px;border:1px solid #2d4565;border-radius:12px;background:#0a1424}
+.seo-diagnostics h4{margin:0 0 12px;font-size:14px;color:#eaf3ff}
+.seo-diagnostics h5{margin:18px 0 9px;font-size:12px;color:#c6d8f2}
+.seo-diagnostic-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.seo-diagnostic-stat{padding:10px;border:1px solid #263d5a;border-radius:9px;background:#101e32}
+.seo-diagnostic-stat small,.seo-diagnostic-stat strong{display:block}
+.seo-diagnostic-stat small{font-size:10px;color:#9aabc3}
+.seo-diagnostic-stat strong{font-size:20px;color:#f1f6ff;margin-top:3px}
+.seo-diagnostic-urls{display:grid;gap:8px}
+.seo-diagnostic-url,.seo-diagnostic-action{padding:11px;border:1px solid #293e5b;border-radius:9px;background:#101c2e}
+.seo-diagnostic-url>div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.seo-diagnostic-url>div b{color:#8bd7b5;font-size:11px}
+.seo-diagnostic-url>div small{font-size:10px;overflow-wrap:anywhere}
+.seo-diagnostic-url p,.seo-diagnostic-action p{margin:6px 0 0;font-size:11px;line-height:1.5;color:#b7c6da;overflow-wrap:anywhere}
+.seo-diagnostic-url>small{display:block;margin-top:8px;color:#9aabc3;font-size:10px}
+.seo-diagnostic-action{margin:8px 0}
+.seo-diagnostic-action>b{font-size:12px}
+.seo-diagnostic-action>small{float:right;color:#f5ce79;font-size:10px}
+.seo-diagnostic-action>span{display:inline-block;margin-top:9px;color:#8bd7b5;font-size:10px}
+.seo-diagnostic-notes{margin-top:12px;color:#aebfd5;font-size:11px}
+.seo-diagnostic-notes summary{cursor:pointer;color:#c6d8f2}
+.seo-diagnostic-notes li{margin:6px 0;line-height:1.5}
+@media(max-width:740px){.seo-diagnostic-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-diagnostic-url>div{display:block}.seo-diagnostic-url>div small{display:block;margin-top:4px}}
