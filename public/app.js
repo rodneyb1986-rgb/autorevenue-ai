@@ -81,10 +81,19 @@ function renderPageSpeed(report){
  const opportunities=(report.opportunities||[]).map(x=>'<div class="record"><div><strong>'+esc(x.title)+'</strong><small>'+esc(x.displayValue||x.description||'')+'</small></div></div>').join('');
  $('#seo-pagespeed-result').innerHTML='<div class="metrics">'+scores+'</div><h4>Mobile lab metrics</h4>'+metrics+'<h4>Field Core Web Vitals (Chrome UX Report)</h4>'+(field.available?fieldMetrics:'<p class="muted">'+esc(field.reason||'No field data returned.')+'</p>')+'<p class="muted footnote">'+esc(field.note||'')+'</p><h4>Improvement opportunities</h4>'+(opportunities||'<div class="empty">No Lighthouse opportunities were returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p><a href="'+esc(report.reportUrl||report.url)+'" target="_blank" rel="noopener">Open tested page</a>';
 }
+let latestCompetitorReport=null;
 function renderCompetitorReport(report){
+ latestCompetitorReport=report;
  const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
- const gaps=(report.contentTopicGaps||[]).map(x=>'<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small><p><a href="'+esc(x.url)+'" target="_blank" rel="noopener">View competitor page</a></p></div></div>').join('');
- $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+ const gaps=(report.contentTopicGaps||[]).map(x=>'<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small><p><a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">View competitor page</a></p></div></div>').join('');
+ const button=report.contentTopicGaps?.length?'<div class="button-row"><button id="seo-create-gap-tasks" class="btn primary" type="button">Create approval tasks from topic gaps</button><span id="seo-gap-task-status" class="muted" role="status">Creates research tasks only. Nothing is published.</span></div>':'';
+ $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+button+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+ const create=$('#seo-create-gap-tasks');
+ if(create)create.addEventListener('click',async()=>{
+  const status=$('#seo-gap-task-status');create.disabled=true;status.textContent='Creating approval-required research tasks…';
+  try{const data=await api('/api/seo/competitors/'+encodeURIComponent(report.id)+'/create-tasks',{method:'POST',body:JSON.stringify({})});status.textContent=data.created+' new approval tasks created from '+data.candidates+' topic gaps. Open Agent Tasks to review them.'}
+  catch(error){status.textContent=error.message;create.disabled=false}
+ });
 }
 async function loadSeoReportHistory(){
  try{
