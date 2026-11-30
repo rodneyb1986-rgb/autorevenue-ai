@@ -1490,6 +1490,34 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
     res.json({ok:true,task:saved});
   }catch(error){console.error('Agent task planning failed:',error.message);res.status(502).json({error:'Could not create the task plan. Check AI configuration and Render logs.'});}
 });
+app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute',10,60*60*1000),async(req,res)=>{
+  const current=(state.agentTasks||[]).find(x=>x.id===req.params.id);
+  if(!current)return res.status(404).json({error:'Agent task not found.'});
+  if(current.status!=='Approved'||!current.ownerApprovedAt)return res.status(409).json({error:'Approve this task plan before running its analysis.'});
+  if(current.plan?.operation!=='review_workspace_evidence')return res.status(409).json({error:'This task has no supported safe execution operation.'});
+  if(current.executionResult?.completedAt)return res.status(409).json({error:'This approved analysis has already run. Review its saved result.'});
+  try{
+    const seo=String(current.type||'').startsWith('seo_');
+    let evidence={};
+    if(seo){
+      const audit=(state.seoAudits||[]).find(a=>a.id===current.recordId);
+      if(!audit)return res.status(409).json({error:'The source SEO audit is no longer available. Re-run the audit and create a fresh task.'});
+      const matching=(audit.issues||[]).filter(issue=>current.detail.includes(issue.url)||current.title.toLowerCase().includes(String(issue.code||'').replaceAll('_',' ')));
+      evidence={operation:'read_only_seo_evidence_review',site:audit.target,auditDate:audit.startedAt,pagesCrawled:audit.pagesCrawled,sourceIssueCount:matching.length,sourceIssues:matching.slice(0,10).map(issue=>({code:issue.code,severity:issue.severity,url:issue.url,message:issue.message})),affectedUrls:[...new Set(matching.map(x=>x.url).filter(Boolean))].slice(0,10),limitations:['This execution reviewed saved crawl evidence only.','No website files, metadata, code, content, or settings were changed.','Implementation and publication still require a separate explicit approval and a supported deployment workflow.']};
+    }else{
+      const revenue=Array.isArray(state.revenue)?state.revenue:[];
+      const manual=revenue.filter(row=>!row.checkoutSessionId&&!/^Stripe sale:/i.test(String(row.source||'')));
+      const sum=type=>Number(manual.filter(row=>row.type===type).reduce((total,row)=>total+Math.max(0,Number(row.amount)||0),0).toFixed(2));
+      evidence={operation:'read_only_workspace_evidence_review',opportunitiesSaved:(state.opportunities||[]).length,campaignsSaved:(state.campaigns||[]).length,contentDraftsSaved:(state.content||[]).length,manualLedgerEntries:manual.length,recordedIncomeUsd:sum('Income'),recordedExpensesUsd:sum('Expense'),recordedNetUsd:Number((sum('Income')-sum('Expense')).toFixed(2)),paidOrders:(state.orders||[]).filter(o=>o.paymentStatus==='paid').length,limitations:['Aggregates reflect saved workspace records only.','No external or customer-facing action was performed.']};
+    }
+    const now=new Date().toISOString(),next=structuredClone(state),task=next.agentTasks.find(x=>x.id===req.params.id);
+    task.executionResult={completedAt:now,status:'analysis_completed',evidence,nextAction:seo?'Review the evidence and separately authorize a staging implementation proposal.':'Review the evidence and choose the next owner-approved action.'};
+    task.status='In progress';task.updatedAt=now;
+    task.executionLog=[{at:now,event:'approved_analysis_completed',status:task.status,note:'Completed the approved read-only evidence review. No external changes were made.'},...(task.executionLog||[])].slice(0,50);
+    await saveState(next);
+    res.json({ok:true,task:next.agentTasks.find(x=>x.id===req.params.id)});
+  }catch(error){console.error('Approved task analysis failed:',error.message);res.status(500).json({error:'Approved analysis could not be completed.'});}
+});
 app.post('/api/agent/tasks/:id/result',requireAuth,async(req,res)=>{
   const outcome=String(req.body?.outcome||'').trim().slice(0,1000);
   const actual=String(req.body?.actual||'').trim().slice(0,300);
