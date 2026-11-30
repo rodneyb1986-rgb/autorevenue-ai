@@ -1041,7 +1041,7 @@ app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',
     let external={configured:credentialsConfigured(),enabled:paidEnabled,provider:'DataForSEO',keywords:[],costUsd:0,note:'Paid keyword metrics are not enabled. No external provider request was made.'};
     if(paidEnabled){
       external=await keywordIdeas({keywords:providerSeeds,locationCode:req.body?.locationCode||2840,languageCode:'en'});
-      external.enabled=true;
+      external.enabled=Boolean(external.configured);
     }
     const existing=new Set(base.measuredKeywords.map(x=>x.query.toLowerCase()));
     const externalKeywords=(external.keywords||[]).filter(x=>!existing.has(x.query.toLowerCase())).slice(0,150).map(x=>({
