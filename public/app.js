@@ -45,7 +45,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'AutoRevenue AI Search Intelligence',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -53,7 +53,7 @@ async function loadSeoIntegrations(){
  try{
   const data=await api('/api/seo/integrations/status');
   const g=data.searchConsole||{};
-  $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
+  $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in Render, then connect your Google account.';
   $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
   $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
