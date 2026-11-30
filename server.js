@@ -1465,15 +1465,18 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
       const fallbackPlan={executiveSummary:'A no-cost, rules-based SEO plan was prepared from the saved technical audit because the daily AI budget is currently exhausted. This is a deterministic triage, not an AI-generated strategy.',dataGaps:['AI-generated synthesis was skipped to respect the configured daily spending limit.','Search Console and PageSpeed evidence are included only where already saved for this site.','Review each finding against the live page and template before implementation.'],actions:fallbackActions};
       const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
       const existing=new Set(next.agentTasks.map(t=>t.fingerprint).filter(Boolean));const now=new Date().toISOString();let created=0;
+      const existingTasks=[];
       for(const a of fallbackActions){
         const fingerprint=crypto.createHash('sha256').update(['seo_super_agent',host,a.category,a.title,a.affectedUrls.join(',')].join('|')).digest('hex');
-        if(existing.has(fingerprint))continue;
+        const prior=next.agentTasks.find(t=>t.fingerprint===fingerprint);
+        if(prior){existingTasks.push({id:prior.id,title:prior.title,status:prior.status||'Unknown'});continue;}
         const score=({High:82,Medium:60,Low:35}[a.priority]||50);
-        next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_'+a.category,title:a.title,detail:a.rationale+'\\nEvidence: '+a.evidence+'\\nAffected URLs: '+(a.affectedUrls.join(', ')||'Not established')+'\\nSteps:\\n- '+a.steps.join('\\n- ')+'\\nValidation: '+a.validation+'\\nKPI: '+a.kpi+'\\nOwner approval required before implementation or publication.',recordId:audit.id,action:null,priorityScore:score,priorityBand:a.priority,requiresApproval:true,confidence:a.confidence,effort:a.effort,status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,seoBrief:a});
-        existing.add(fingerprint);created++;
+        const task={id:crypto.randomUUID(),fingerprint,type:'seo_'+a.category,title:a.title,detail:a.rationale+'\\nEvidence: '+a.evidence+'\\nAffected URLs: '+(a.affectedUrls.join(', ')||'Not established')+'\\nSteps:\\n- '+a.steps.join('\\n- ')+'\\nValidation: '+a.validation+'\\nKPI: '+a.kpi+'\\nOwner approval required before implementation or publication.',recordId:audit.id,action:null,priorityScore:score,priorityBand:a.priority,requiresApproval:true,confidence:a.confidence,effort:a.effort,status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,seoBrief:a};
+        next.agentTasks.unshift(task);existing.add(fingerprint);created++;
       }
       next.agentTasks=next.agentTasks.slice(0,500);
-      const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executiveSummary:fallbackPlan.executiveSummary,dataGaps:fallbackPlan.dataGaps,actions:fallbackActions,createdTasks:created,generationMode:'rules_based_budget_fallback',evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)}};
+      const reusedStatusCounts=existingTasks.reduce((counts,t)=>{const status=String(t.status||'Unknown');counts[status]=(counts[status]||0)+1;return counts;},{});
+      const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executiveSummary:fallbackPlan.executiveSummary,dataGaps:fallbackPlan.dataGaps,actions:fallbackActions,createdTasks:created,existingTasks,reusedStatusCounts,generationMode:'rules_based_budget_fallback',evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)}};
       next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];
       next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
       next.activity.unshift({message:'SEO Super Agent prepared a no-cost rules-based plan from the saved audit for '+audit.target,at:now});
