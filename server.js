@@ -23,7 +23,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -120,7 +120,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'clientIntakeInvites', 'clientIntakes', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -426,6 +426,57 @@ app.post('/api/login', limited('login', 10, 15 * 60 * 1000), async (req, res) =>
   try { res.json({ token: await createSession() }); } catch (error) { console.error('Session creation failed:', error.message); res.status(503).json({ error: 'Could not create a secure session.' }); }
 });
 app.post('/api/logout', requireAuth, async (req, res) => { sessions.delete(req.sessionToken); if (pool) await pool.query('DELETE FROM autorevenue_ai_sessions WHERE token_hash = $1', [crypto.createHash('sha256').update(req.sessionToken).digest('hex')]); res.json({ ok: true }); });
+
+// Secure customer intake: one-time, expiring invitation links. Tokens are stored hashed.
+app.post('/api/client-intake/invites', requireAuth, limited('client-intake-invite', 30, 60 * 60 * 1000), async (req, res) => {
+  const contactName = String(req.body?.contactName || '').trim().slice(0, 120);
+  const email = normalizeCustomerEmail(req.body?.email);
+  if (contactName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a customer contact name and valid email address.' });
+  const raw = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const next = structuredClone(state);
+  next.clientIntakeInvites = (next.clientIntakeInvites || []).filter(x => Date.parse(x.expiresAt) > Date.now() && !x.submittedAt).slice(-400);
+  next.clientIntakeInvites.push({ id: crypto.randomUUID(), tokenHash: sha256(raw), contactName, email, createdAt: new Date().toISOString(), expiresAt, submittedAt: null });
+  await saveState(next);
+  const base = String(process.env.APP_BASE_URL || (req.protocol + '://' + req.get('host'))).replace(/\/$/, '');
+  res.json({ ok: true, url: base + '/client-intake.html?token=' + raw, expiresAt });
+});
+app.get('/api/client-intake/public/:token', limited('client-intake-public-read', 30, 60 * 60 * 1000), (req, res) => {
+  const token = String(req.params.token || '');
+  if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(404).json({ error: 'This intake link is invalid or expired. Contact your AutoRevenue AI representative for a new link.' });
+  const invite = (state.clientIntakeInvites || []).find(x => x.tokenHash === sha256(token) && !x.submittedAt && Date.parse(x.expiresAt) > Date.now());
+  if (!invite) return res.status(404).json({ error: 'This intake link is invalid, expired, or already submitted. Contact your AutoRevenue AI representative for a new link.' });
+  res.json({ ok: true, contactName: invite.contactName, email: invite.email, expiresAt: invite.expiresAt });
+});
+app.post('/api/client-intake/public/:token', limited('client-intake-public-submit', 8, 60 * 60 * 1000), async (req, res) => {
+  const token = String(req.params.token || '');
+  if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(404).json({ error: 'This intake link is invalid or expired.' });
+  const next = structuredClone(state);
+  const invite = (next.clientIntakeInvites || []).find(x => x.tokenHash === sha256(token) && !x.submittedAt && Date.parse(x.expiresAt) > Date.now());
+  if (!invite) return res.status(404).json({ error: 'This intake link is invalid, expired, or already submitted. Contact your representative for a new link.' });
+  const fields = ['businessName','contactName','email','phone','website','businessType','businessDescription','servicesProducts','targetCustomers','serviceAreas','primaryGoal','competitors','pricing','testimonials','certifications','faqs','logoUrl','brandColors','cmsPlatform','analyticsAccess','searchConsoleAccess','cmsAccess','additionalNotes'];
+  const limits = { businessName:160,contactName:120,email:254,phone:50,website:2048,businessType:120,businessDescription:3000,servicesProducts:5000,targetCustomers:1500,serviceAreas:1500,primaryGoal:80,competitors:1200,pricing:1500,testimonials:2000,certifications:1200,faqs:3000,logoUrl:2048,brandColors:300,cmsPlatform:100,analyticsAccess:20,searchConsoleAccess:20,cmsAccess:20,additionalNotes:3000 };
+  const profile = {};
+  for (const key of fields) profile[key] = String(req.body?.[key] || '').trim().slice(0, limits[key]);
+  if (profile.businessName.length < 2 || profile.contactName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeCustomerEmail(profile.email)) || profile.businessType.length < 2 || profile.servicesProducts.length < 3 || !profile.primaryGoal) {
+    return res.status(400).json({ error: 'Please complete the required business name, contact name, valid email, business type, products or services, and primary goal.' });
+  }
+  if (profile.website) { try { const u = new URL(profile.website); if (!['http:','https:'].includes(u.protocol)) throw new Error(); } catch { return res.status(400).json({ error: 'Enter a valid website URL beginning with https://, or leave it blank.' }); } }
+  if (profile.logoUrl) { try { const u = new URL(profile.logoUrl); if (!['http:','https:'].includes(u.protocol)) throw new Error(); } catch { return res.status(400).json({ error: 'Enter a valid public logo URL, or leave it blank.' }); } }
+  const submittedAt = new Date().toISOString();
+  const intake = { id: crypto.randomUUID(), inviteId: invite.id, inviteEmail: invite.email, profile, submittedAt, status: 'new' };
+  next.clientIntakes = (next.clientIntakes || []).slice(-499);
+  next.clientIntakes.unshift(intake);
+  invite.submittedAt = submittedAt;
+  await saveState(next);
+  res.json({ ok: true, message: 'Thank you. Your business information has been submitted securely.' });
+});
+app.get('/api/client-intakes', requireAuth, (req, res) => {
+  const intakes = (state.clientIntakes || []).map(x => ({ id:x.id, profile:x.profile, submittedAt:x.submittedAt, status:x.status }));
+  const invites = (state.clientIntakeInvites || []).filter(x => !x.submittedAt && Date.parse(x.expiresAt) > Date.now()).map(x => ({ id:x.id, contactName:x.contactName, email:x.email, createdAt:x.createdAt, expiresAt:x.expiresAt }));
+  res.json({ ok:true, intakes, invites });
+});
+
 
 async function sendDigitalDeliveryEmail(order) {
   if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
