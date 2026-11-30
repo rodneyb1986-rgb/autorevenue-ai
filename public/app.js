@@ -174,7 +174,9 @@ function renderSeoStrategyReport(r){
 function renderSeoAudit(audit){
  latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;$('#seo-build-strategy-report').disabled=false;
  const counts=audit.counts||{};
- $('#seo-audit-summary').innerHTML=[['Pages crawled',audit.pagesCrawled||0],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]].map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
+ const graph=audit.linkGraph||{};
+ const summary=[['Pages crawled',audit.pagesCrawled||0],['Internal links found',graph.internalLinksDiscovered??'—'],['Unique link targets',graph.uniqueInternalTargets??'—'],['Sitemap pages crawled',graph.sitemapPagesCrawled??'—'],['Orphan pages',graph.orphanPages??'—'],['Broken internal links',graph.brokenInternalLinks??'—'],['Uncrawled link targets',graph.uncrawledInternalTargets??'—'],['Fetch errors',graph.fetchErrors??'—'],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]];
+ $('#seo-audit-summary').innerHTML=summary.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
  $('#seo-audit-coverage').textContent=audit.coverageNote||'';
  const order={Critical:0,High:1,Medium:2,Low:3};
  const issues=[...(audit.issues||[])].sort((a,b)=>(order[a.severity]??9)-(order[b.severity]??9));
