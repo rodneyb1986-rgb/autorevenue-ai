@@ -1023,7 +1023,19 @@ app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*
   try{
     const crawls=await Promise.all(urls.map(url=>crawlWebsite(url)));
     const summarize=audit=>({target:audit.target,pagesCrawled:audit.pagesCrawled,counts:audit.counts,issues:audit.issues.length,commonIssues:[...new Set(audit.issues.map(x=>x.code))].slice(0,12),pageTitles:audit.pages.slice(0,12).map(p=>({url:p.url,title:p.title,h1:p.h1[0]||'',description:p.description}))});
-    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. This does not measure competitor rankings, traffic, backlinks, revenue, or full-site coverage.'};
+    const normalizeTopic=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\\s+/g,' ');
+    const ownTopics=new Set(crawls[0].pages.flatMap(page=>[page.title,...(page.h1||[])].map(normalizeTopic)).filter(Boolean));
+    const contentTopicGaps=[];
+    crawls.slice(1).forEach((audit,index)=>{
+      for(const page of audit.pages){
+        const title=String(page.title||'').trim(),heading=String((page.h1||[])[0]||'').trim();
+        const topic=heading||title,normalized=normalizeTopic(topic);
+        if(!normalized||normalized.length<8||ownTopics.has(normalized))continue;
+        if(contentTopicGaps.some(gap=>gap.normalized===normalized))continue;
+        contentTopicGaps.push({topic,competitor:audit.target,url:page.url,title,heading,signal:'Competitor page title/H1 topic not found in the crawled pages for your site'});
+      }
+    });
+    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),contentTopicGaps:contentTopicGaps.slice(0,20),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. Content topic gaps are title/H1 coverage signals only, not proof of keyword demand or competitor rankings. This does not measure traffic, backlinks, revenue, or full-site coverage.'};
     const next=structuredClone(state);next.seoCompetitorReports=Array.isArray(next.seoCompetitorReports)?next.seoCompetitorReports:[];
     next.seoCompetitorReports.unshift(report);next.seoCompetitorReports=next.seoCompetitorReports.slice(0,20);
     await saveState(next);res.json({ok:true,report});
