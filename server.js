@@ -1041,6 +1041,29 @@ app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Competitor comparison failed').slice(0,300)});}
 });
+app.post('/api/seo/competitors/:id/create-tasks',requireAuth,limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
+  const report=(state.seoCompetitorReports||[]).find(x=>x.id===req.params.id);
+  if(!report)return res.status(404).json({error:'Competitor comparison report not found. Run a new comparison first.'});
+  const gaps=Array.isArray(report.contentTopicGaps)?report.contentTopicGaps.slice(0,20):[];
+  if(!gaps.length)return res.status(400).json({error:'This comparison contains no distinct competitor topic gaps to convert.'});
+  const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+  const existing=new Set(next.agentTasks.map(x=>x.fingerprint).filter(Boolean));
+  const now=new Date().toISOString();let created=0;
+  for(const gap of gaps){
+    const topic=String(gap.topic||gap.heading||gap.title||'').trim().slice(0,180);
+    const sourceUrl=String(gap.url||'').trim().slice(0,2048);
+    const competitor=String(gap.competitor||'').trim().slice(0,255);
+    if(!topic||!sourceUrl)continue;
+    const fingerprint=crypto.createHash('sha256').update(['seo_competitor_content_gap',report.yourSite?.target||'',topic.toLowerCase(),sourceUrl].join('|')).digest('hex');
+    if(existing.has(fingerprint))continue;
+    const detail='Observed competitor content topic: "'+topic+'". Competitor: '+competitor+'. Source page: '+sourceUrl+'. Evidence: competitor page title/H1 topic was not found among the pages crawled on '+String(report.yourSite?.target||'your site')+'. This is a crawl-sample coverage signal only; it does not establish search demand, rankings, traffic, backlinks or commercial value. Next: verify search intent and demand with Google Search Console or a keyword source; inspect your existing pages for overlap/cannibalization; decide whether to improve an existing page or prepare a new content brief. Include a proposed outline, internal-link targets and measurable baseline. Do not edit or publish the website; owner approval is required.';
+    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_competitor_content_gap',title:'Research content opportunity: '+topic,detail,recordId:report.id,action:null,priorityScore:55,priorityBand:'Medium',requiresApproval:true,confidence:'directional',effort:'Research and brief required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,sourceUrl,competitor});
+    existing.add(fingerprint);created++;
+  }
+  next.agentTasks=next.agentTasks.slice(0,500);
+  next.activity.unshift({message:'Created '+created+' approval-required content research tasks from competitor topic gaps for '+String(report.yourSite?.target||'the target site'),at:now});
+  await saveState(next);res.json({ok:true,created,candidates:gaps.length,total:next.agentTasks.length});
+});
 app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.params.id);
   if(!audit)return res.status(404).json({error:'SEO audit not found.'});
