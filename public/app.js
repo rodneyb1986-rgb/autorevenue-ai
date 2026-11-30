@@ -85,9 +85,16 @@ let latestCompetitorReport=null;
 function renderCompetitorReport(report){
  latestCompetitorReport=report;
  const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
- const gaps=(report.contentTopicGaps||[]).map(x=>'<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small><p><a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">View competitor page</a></p></div></div>').join('');
+ const gaps=(report.contentTopicGaps||[]).map(x=>{
+  const validation=x.searchConsoleValidation||{status:'unvalidated',matchedQueries:[],priorityBand:'Unvalidated'};
+  const evidence=(validation.matchedQueries||[]).map(q=>'<li>'+esc(q.query)+' · '+esc(q.impressions)+' impressions · '+esc(q.clicks)+' clicks · '+esc((q.ctr*100).toFixed(2))+'% CTR · avg. position '+esc(Number(q.position).toFixed(1))+'</li>').join('');
+  const demand=validation.status==='matched'
+   ?'<small><b>Search Console evidence · '+esc(validation.priorityBand)+' · '+esc(validation.priorityScore)+'/80</b></small><ul>'+evidence+'</ul><small>'+esc(validation.sourceRange||'')+'</small>'
+   :'<small><b>Search demand: Unvalidated</b> · No sufficiently close query match in the connected Search Console report.</small>';
+  return '<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small>'+demand+'<p><a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">View competitor page</a></p></div></div>';
+ }).join('');
  const button=report.contentTopicGaps?.length?'<div class="button-row"><button id="seo-create-gap-tasks" class="btn primary" type="button">Create approval tasks from topic gaps</button><span id="seo-gap-task-status" class="muted" role="status">Creates research tasks only. Nothing is published.</span></div>':'';
- $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+button+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+ $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+button+'<p class="muted footnote">'+esc(report.searchConsoleValidationAvailable?'Demand matching uses observed queries from the matching Search Console property. Unmatched topics remain unvalidated. ':'No matching Search Console property was available; all topic demand remains unvalidated. ')+esc(report.coverageNote||'')+'</p>';
  const create=$('#seo-create-gap-tasks');
  if(create)create.addEventListener('click',async()=>{
   const status=$('#seo-gap-task-status');create.disabled=true;status.textContent='Creating approval-required research tasks…';
