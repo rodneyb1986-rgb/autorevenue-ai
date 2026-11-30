@@ -1534,7 +1534,8 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
   if(!current)return res.status(404).json({error:'Agent task not found.'});
   if(current.status!=='Approved'||!current.ownerApprovedAt)return res.status(409).json({error:'Approve this task plan before running its analysis.'});
   if(current.plan?.operation!=='review_workspace_evidence')return res.status(409).json({error:'This task has no supported safe execution operation.'});
-  if(current.executionResult?.completedAt)return res.status(409).json({error:'This approved analysis has already run. Review its saved result.'});
+  const canUpgradeIndexBaseline=Boolean(req.body?.upgradeToVerifiedBaseline===true&&current.ownerApprovedAt&&current.executionResult?.evidence?.operation==='read_only_seo_evidence_review'&&/index|search console|measurement baseline/i.test(String(current.title||'')+' '+String(current.detail||'')));
+  if(current.executionResult?.completedAt&&!canUpgradeIndexBaseline)return res.status(409).json({error:'This approved analysis has already run. Review its saved result.'});
   try{
     const seo=String(current.type||'').startsWith('seo_');
     let evidence={};
@@ -1580,7 +1581,8 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
       evidence={operation:'read_only_workspace_evidence_review',opportunitiesSaved:(state.opportunities||[]).length,campaignsSaved:(state.campaigns||[]).length,contentDraftsSaved:(state.content||[]).length,manualLedgerEntries:manual.length,recordedIncomeUsd:sum('Income'),recordedExpensesUsd:sum('Expense'),recordedNetUsd:Number((sum('Income')-sum('Expense')).toFixed(2)),paidOrders:(state.orders||[]).filter(o=>o.paymentStatus==='paid').length,limitations:['Aggregates reflect saved workspace records only.','No external or customer-facing action was performed.']};
     }
     const now=new Date().toISOString(),next=structuredClone(state),task=next.agentTasks.find(x=>x.id===req.params.id);
-    task.executionResult={completedAt:now,status:'analysis_completed',evidence,nextAction:seo?'Review the evidence and separately authorize a staging implementation proposal.':'Review the evidence and choose the next owner-approved action.'};
+    if(canUpgradeIndexBaseline){task.executionHistory=Array.isArray(task.executionHistory)?task.executionHistory:[];task.executionHistory.unshift(task.executionResult);task.executionHistory=task.executionHistory.slice(0,10);}
+    task.executionResult={completedAt:now,status:'analysis_completed',evidence,nextAction:seo?'Review verified indexing and comparable-period evidence before preparing any separately approved staging proposal.':'Review the evidence and choose the next owner-approved action.'};
     task.status='In progress';task.updatedAt=now;
     task.executionLog=[{at:now,event:'approved_analysis_completed',status:task.status,note:'Completed the approved read-only evidence review. No external changes were made.'},...(task.executionLog||[])].slice(0,50);
     await saveState(next);
