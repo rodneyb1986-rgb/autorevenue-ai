@@ -1445,7 +1445,42 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
     next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
     await saveState(next);res.json({ok:true,report});
-  }catch(error){console.error('SEO Super Agent growth plan failed:',error.message);res.status(502).json({error:'Could not build the SEO growth plan. Check AI configuration and test-service logs.'});}
+  }catch(error){
+    console.error('SEO Super Agent growth plan failed:',error.message);
+    if(/Daily AI dollar budget reached/i.test(String(error.message||''))){
+      const findings=Array.isArray(audit.issues)?audit.issues:[];
+      const grouped=new Map();
+      for(const issue of findings){
+        const code=String(issue.code||'technical_issue').slice(0,80);
+        if(!grouped.has(code))grouped.set(code,[]);
+        grouped.get(code).push(issue);
+      }
+      const fallbackActions=[...grouped.entries()].slice(0,8).map(([code,items])=>{
+        const urls=[...new Set(items.map(x=>String(x.url||x.pageUrl||'')).filter(u=>evidence.pages.some(p=>p.url===u)))].slice(0,8);
+        const high=items.some(x=>/critical|high/i.test(String(x.severity||'')));
+        const title=code.replace(/[_-]+/g,' ').replace(/\\b\\w/g,x=>x.toUpperCase());
+        return {category:'technical',title:'Review '+title+' findings',rationale:'Resolve the verified crawl finding only after confirming its root cause and affected page template.',evidence:items.length+' matching finding(s) in the saved technical audit. '+items.slice(0,3).map(x=>String(x.message||'')).join(' ').slice(0,700),affectedUrls:urls,priority:high?'High':'Medium',confidence:urls.length?'High':'Medium',effort:'M',expectedImpact:'Reduce the identified technical issue after a validated fix; no ranking or traffic outcome is guaranteed.',steps:['Inspect the saved finding and affected page source/template.','Confirm the root cause and intended canonical, indexation, or response behavior.','Prepare an isolated staging change and re-crawl the affected URLs.'],validation:'Re-crawl the affected URLs and confirm the specific finding is resolved without new indexation or rendering regressions.',kpi:'Count of affected URLs with this finding before and after staging validation.',approvalRequired:true};
+      });
+      if(!fallbackActions.length)fallbackActions.push({category:'measurement',title:'Expand verified SEO evidence before prioritizing changes',rationale:'The saved crawl contains no classified technical findings suitable for an implementation task.',evidence:'Audit target: '+audit.target+'; pages sampled: '+(audit.pagesCrawled||0)+'.',affectedUrls:[],priority:'Medium',confidence:'Low',effort:'S',expectedImpact:'Improve evidence coverage before selecting fixes.',steps:['Review crawl coverage and excluded URL patterns.','Connect or refresh Search Console and PageSpeed evidence where available.','Run a fresh technical crawl with representative page templates.'],validation:'Record crawl coverage and confirm that key page templates are represented.',kpi:'Representative templates and URLs included in the next audit.',approvalRequired:true});
+      const fallbackPlan={executiveSummary:'A no-cost, rules-based SEO plan was prepared from the saved technical audit because the daily AI budget is currently exhausted. This is a deterministic triage, not an AI-generated strategy.',dataGaps:['AI-generated synthesis was skipped to respect the configured daily spending limit.','Search Console and PageSpeed evidence are included only where already saved for this site.','Review each finding against the live page and template before implementation.'],actions:fallbackActions};
+      const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+      const existing=new Set(next.agentTasks.map(t=>t.fingerprint).filter(Boolean));const now=new Date().toISOString();let created=0;
+      for(const a of fallbackActions){
+        const fingerprint=crypto.createHash('sha256').update(['seo_super_agent',host,a.category,a.title,a.affectedUrls.join(',')].join('|')).digest('hex');
+        if(existing.has(fingerprint))continue;
+        const score=({High:82,Medium:60,Low:35}[a.priority]||50);
+        next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_'+a.category,title:a.title,detail:a.rationale+'\\nEvidence: '+a.evidence+'\\nAffected URLs: '+(a.affectedUrls.join(', ')||'Not established')+'\\nSteps:\\n- '+a.steps.join('\\n- ')+'\\nValidation: '+a.validation+'\\nKPI: '+a.kpi+'\\nOwner approval required before implementation or publication.',recordId:audit.id,action:null,priorityScore:score,priorityBand:a.priority,requiresApproval:true,confidence:a.confidence,effort:a.effort,status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,seoBrief:a});
+        existing.add(fingerprint);created++;
+      }
+      next.agentTasks=next.agentTasks.slice(0,500);
+      const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executiveSummary:fallbackPlan.executiveSummary,dataGaps:fallbackPlan.dataGaps,actions:fallbackActions,createdTasks:created,generationMode:'rules_based_budget_fallback',evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)}};
+      next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];
+      next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
+      next.activity.unshift({message:'SEO Super Agent prepared a no-cost rules-based plan from the saved audit for '+audit.target,at:now});
+      await saveState(next);return res.json({ok:true,report});
+    }
+    res.status(502).json({error:'Could not build the SEO growth plan. Check AI configuration and test-service logs.'});
+  }
 });
 
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
