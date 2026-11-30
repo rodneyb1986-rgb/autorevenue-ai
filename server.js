@@ -9,6 +9,7 @@ const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
+const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provider');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -118,7 +119,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -1032,11 +1033,48 @@ app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',
   const audit=host?(state.seoAudits||[]).find(x=>matchesHost(x.target)):null;
   const report=host?(state.seoSearchConsoleReports||[]).find(x=>matchesHost(x.siteUrl)):null;
   if(!report&&!audit&&!seedTerms.length)return res.status(400).json({error:'Run a site audit, fetch Search Console data, or enter one or more seed keywords to begin.'});
-  const result=buildKeywordResearch({report,audit,seedTerms});
-  const next=structuredClone(state);next.seoKeywordResearchReports=Array.isArray(next.seoKeywordResearchReports)?next.seoKeywordResearchReports:[];next.seoKeywordResearchReports.unshift(result);next.seoKeywordResearchReports=next.seoKeywordResearchReports.slice(0,20);
-  next.activity.unshift({message:'Built SEO keyword research workspace for '+(result.website||'seed terms'),at:result.generatedAt});next.activity=next.activity.slice(0,100);
-  await saveState(next);
-  res.json({ok:true,report:result});
+  try {
+    const base=buildKeywordResearch({report,audit,seedTerms});
+    const crawlSeeds=(audit?.pages||[]).flatMap(page=>[page.title,...(Array.isArray(page.h1)?page.h1:[page.h1]),String(page.url||'').split('/').filter(Boolean).pop()?.replace(/[-_]+/g,' ')]).map(x=>String(x||'').trim()).filter(x=>x.length>3);
+    const providerSeeds=[...new Set([...seedTerms,...crawlSeeds])].slice(0,20);
+    const paidEnabled=String(process.env.DATAFORSEO_ENABLE_PAID_REQUESTS||'').toLowerCase()==='true';
+    let external={configured:credentialsConfigured(),enabled:paidEnabled,provider:'DataForSEO',keywords:[],costUsd:0,note:'Paid keyword metrics are not enabled. No external provider request was made.'};
+    if(paidEnabled){
+      external=await keywordIdeas({keywords:providerSeeds,locationCode:req.body?.locationCode||2840,languageCode:'en'});
+      external.enabled=true;
+    }
+    const existing=new Set(base.measuredKeywords.map(x=>x.query.toLowerCase()));
+    const externalKeywords=(external.keywords||[]).filter(x=>!existing.has(x.query.toLowerCase())).slice(0,150).map(x=>({
+      ...x,intent:require('./lib/seo-keyword-research').intentFor(x.query),
+      mappedPage:null,sourceStatus:'Third-party estimate; not first-party ranking data'
+    }));
+    const result={
+      ...base,
+      evidence:{
+        ...base.evidence,
+        providerConfigured:Boolean(external.configured),
+        providerEnabled:Boolean(external.enabled),
+        externalKeywordCount:externalKeywords.length,
+        externalProvider:external.provider,
+        externalProviderNote:external.note,
+        providerCostUsd:Number(external.costUsd)||0
+      },
+      externalKeywords,
+      limitations:[...base.limitations,
+        'Third-party search volume and CPC are estimates for the selected country/language and may differ from actual demand.',
+        'Paid competition is an advertising metric, not organic keyword difficulty.',
+        'External keyword data is not a measurement of this website’s current rankings or traffic.'
+      ]
+    };
+    const next=structuredClone(state);next.seoKeywordResearchReports=Array.isArray(next.seoKeywordResearchReports)?next.seoKeywordResearchReports:[];
+    next.seoKeywordResearchReports.unshift(result);next.seoKeywordResearchReports=next.seoKeywordResearchReports.slice(0,20);
+    next.activity.unshift({message:'Built SEO keyword research workspace for '+(result.website||'seed terms'),at:result.generatedAt});next.activity=next.activity.slice(0,100);
+    await saveState(next);
+    res.json({ok:true,report:result});
+  } catch(error) {
+    console.error('External keyword research failed:',error.message);
+    res.status(502).json({error:'Keyword research provider failed. Check the test-service integration settings and retry.'});
+  }
 });
 app.post('/api/seo/pagespeed',requireAuth,limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
   const url=String(req.body?.url||'').trim().slice(0,2048);
