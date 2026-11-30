@@ -83,7 +83,8 @@ function renderPageSpeed(report){
 }
 function renderCompetitorReport(report){
  const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
- $('#seo-competitor-result').innerHTML=cards+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+ const gaps=(report.contentTopicGaps||[]).map(x=>'<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small><p><a href="'+esc(x.url)+'" target="_blank" rel="noopener">View competitor page</a></p></div></div>').join('');
+ $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
 }
 async function loadSeoReportHistory(){
  try{
