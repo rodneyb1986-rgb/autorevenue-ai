@@ -57,7 +57,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         id: existing?.id || session.id, checkoutSessionId: session.id,
         paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : null,
         customerId: typeof session.customer === 'string' ? session.customer : null,
-        customerEmail: session.customer_details?.email || session.customer_email || '',
+        customerEmail: session.customer_details?.email || session.customer_email || session.metadata?.customerEmail || '',
         productId: session.metadata?.productId || '',
         productName: session.metadata?.productName || '',
         serviceBusinessName: session.metadata?.businessName || '',
@@ -86,7 +86,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
       const sub = event.data.object;
       const subId = sub.id;
       const record = next.subscriptions.find(x => x.stripeSubscriptionId === subId);
-      const updated = { stripeSubscriptionId: subId, customerId: typeof sub.customer === 'string' ? sub.customer : null,
+      const updated = { stripeSubscriptionId: subId, customerId: typeof sub.customer === 'string' ? sub.customer : (record?.customerId || null),
+        customerEmail: sub.metadata?.customerEmail || record?.customerEmail || '',
+        productName: sub.metadata?.productName || record?.productName || '',
+        productId: sub.metadata?.productId || record?.productId || '',
         status: sub.status, currentPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000).toISOString() : null,
         cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end), updatedAt: now };
       if (record) Object.assign(record, updated); else next.subscriptions.unshift(updated);
@@ -1898,8 +1901,11 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
       success_url:baseUrl.origin+'/seo-services.html?checkout=success&session_id={CHECKOUT_SESSION_ID}',
       cancel_url:baseUrl.origin+'/seo-services.html?checkout=cancelled',
       allow_promotion_codes:true,
+      ...(product.billing==='subscription'?{subscription_data:{metadata:{
+        productId:product.id,productName:product.name,productKey:product.key,customerEmail:email
+      }}}:{}),
       metadata:{
-        productId:product.id,productName:product.name,productType:'digital',billing:product.billing,
+        productId:product.id,productName:product.name,productType:'digital',billing:product.billing,customerEmail:email,
         businessName,contactName,businessWebsite,customerNotes:notes
       }
     });
