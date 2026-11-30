@@ -983,7 +983,7 @@ app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
 });
 function googleOAuthRedirectUri(){
   const base=String(process.env.APP_BASE_URL||'').trim();
-  if(!base)throw new Error('Set APP_BASE_URL to this deployment's public URL before connecting Google.');
+  if(!base)throw new Error('Set APP_BASE_URL to the public URL for this deployment before connecting Google.');
   const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
   return url.origin+'/api/seo/google/callback';
 }
