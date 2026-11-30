@@ -54,3 +54,21 @@ test('crawler retains non-HTML error responses so broken URLs are reported', () 
   assert.equal(shouldAnalyzeResponse(200, 'text/plain'), false);
   assert.equal(shouldAnalyzeResponse(200, 'text/html; charset=utf-8'), true);
 });
+
+test('technical SEO parser inventories JSON-LD types and flags incomplete known entities', () => {
+  const html = '<html><head><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"Example"},{"@type":"Product"},{"@type":"BreadcrumbList","itemListElement":[]}]}</script></head><body><h1>Example</h1></body></html>';
+  const page = analyzeHtml(html, 'https://example.com/product', 200, { 'content-type': 'text/html' });
+  assert.deepEqual(page.structuredDataTypes, ['BreadcrumbList', 'Organization', 'Product']);
+  assert.equal(page.structuredDataItems, 3);
+  const review = page.issues.find(issue => issue.code === 'structured_data_review');
+  assert.ok(review);
+  assert.match(review.message, /Organization missing url/);
+  assert.match(review.message, /Product missing name/);
+});
+
+test('technical SEO parser reads nested JSON-LD graph entities without false errors', () => {
+  const html = '<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"Example","url":"https://example.com"},{"@type":"Product","name":"Widget"}]}</script>';
+  const page = analyzeHtml(html, 'https://example.com/', 200, { 'content-type': 'text/html' });
+  assert.deepEqual(page.structuredDataTypes, ['Organization', 'Product']);
+  assert.equal(page.issues.some(issue => issue.code === 'structured_data_review'), false);
+});
