@@ -7,7 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
-const { buildKeywordOpportunities } = require('./lib/seo-keyword-opportunities');
+const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -1035,7 +1035,18 @@ app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*
         contentTopicGaps.push({topic,competitor:audit.target,url:page.url,title,heading,signal:'Competitor page title/H1 topic not found in the crawled pages for your site'});
       }
     });
-    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),contentTopicGaps:contentTopicGaps.slice(0,20),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. Content topic gaps are title/H1 coverage signals only, not proof of keyword demand or competitor rankings. This does not measure traffic, backlinks, revenue, or full-site coverage.'};
+    const targetHost=new URL(crawls[0].target).hostname.toLowerCase();
+    const matchingGsc=(state.seoSearchConsoleReports||[]).find(item=>{
+      try{
+        const property=String(item.siteUrl||'');
+        const host=property.startsWith('sc-domain:')?property.slice(10).toLowerCase():new URL(property).hostname.toLowerCase();
+        return host===targetHost;
+      }catch{return false;}
+    })||null;
+    for(const gap of contentTopicGaps.slice(0,20)){
+      gap.searchConsoleValidation=matchTopicToSearchConsole(gap.topic,matchingGsc);
+    }
+    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),contentTopicGaps:contentTopicGaps.slice(0,20),searchConsoleValidationAvailable:Boolean(matchingGsc),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. Content topic gaps are title/H1 coverage signals only, not proof of keyword demand or competitor rankings. This does not measure traffic, backlinks, revenue, or full-site coverage.'};
     const next=structuredClone(state);next.seoCompetitorReports=Array.isArray(next.seoCompetitorReports)?next.seoCompetitorReports:[];
     next.seoCompetitorReports.unshift(report);next.seoCompetitorReports=next.seoCompetitorReports.slice(0,20);
     await saveState(next);res.json({ok:true,report});
@@ -1056,8 +1067,14 @@ app.post('/api/seo/competitors/:id/create-tasks',requireAuth,limited('seo-compet
     if(!topic||!sourceUrl)continue;
     const fingerprint=crypto.createHash('sha256').update(['seo_competitor_content_gap',report.yourSite?.target||'',topic.toLowerCase(),sourceUrl].join('|')).digest('hex');
     if(existing.has(fingerprint))continue;
-    const detail='Observed competitor content topic: "'+topic+'". Competitor: '+competitor+'. Source page: '+sourceUrl+'. Evidence: competitor page title/H1 topic was not found among the pages crawled on '+String(report.yourSite?.target||'your site')+'. This is a crawl-sample coverage signal only; it does not establish search demand, rankings, traffic, backlinks or commercial value. Next: verify search intent and demand with Google Search Console or a keyword source; inspect your existing pages for overlap/cannibalization; decide whether to improve an existing page or prepare a new content brief. Include a proposed outline, internal-link targets and measurable baseline. Do not edit or publish the website; owner approval is required.';
-    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_competitor_content_gap',title:'Research content opportunity: '+topic,detail,recordId:report.id,action:null,priorityScore:55,priorityBand:'Medium',requiresApproval:true,confidence:'directional',effort:'Research and brief required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,sourceUrl,competitor});
+    const validation=gap.searchConsoleValidation||{status:'unvalidated',matchedQueries:[],priorityScore:null,priorityBand:'Unvalidated'};
+    const queryEvidence=(validation.matchedQueries||[]).map(row=>'"'+row.query+'" ('+row.impressions+' impressions, '+row.clicks+' clicks, '+(row.ctr*100).toFixed(2)+'% CTR, avg. position '+row.position+')').join('; ');
+    const demandNote=validation.status==='matched'
+      ?'Search Console validation: '+queryEvidence+'. Source range: '+String(validation.sourceRange||'not specified')+'. Priority score '+validation.priorityScore+'/80 is a transparent heuristic based on observed impressions, position and relative CTR; it is not a forecast.'
+      :'Search Console validation: no sufficiently close query match was found. Demand is UNVALIDATED; no demand score is assigned.';
+    const detail='Observed competitor content topic: "'+topic+'". Competitor: '+competitor+'. Source page: '+sourceUrl+'. Evidence: competitor page title/H1 topic was not found among the pages crawled on '+String(report.yourSite?.target||'your site')+'. '+demandNote+' This remains a crawl-sample coverage signal, not proof of competitor rankings, traffic, backlinks or commercial value. Next: verify intent, review existing-page overlap/cannibalization, then decide whether to improve an existing page or prepare a new brief. Include a proposed outline, internal-link targets and measurable baseline. Do not edit or publish the website; owner approval is required.';
+    const taskScore=validation.status==='matched'?validation.priorityScore:0;
+    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_competitor_content_gap',title:'Research content opportunity: '+topic,detail,recordId:report.id,action:null,priorityScore:taskScore,priorityBand:validation.status==='matched'?validation.priorityBand:'Unvalidated',requiresApproval:true,confidence:validation.status==='matched'?'observed':'directional',effort:'Research and brief required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,sourceUrl,competitor,searchConsoleValidation:validation});
     existing.add(fingerprint);created++;
   }
   next.agentTasks=next.agentTasks.slice(0,500);
