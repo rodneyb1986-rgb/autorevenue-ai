@@ -1239,7 +1239,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
     next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
     await saveState(next);res.json({ok:true,report});
-  }catch(error){console.error('SEO Super Agent growth plan failed:',error.message);res.status(502).json({error:'Could not build the SEO growth plan. Check AI configuration and test-service logs.'});}
+  }catch(error){console.error('SEO Super Agent growth plan failed:',error.message);res.status(502).json({error:'Could not build the SEO growth plan. Check AI configuration and Render service logs.'});}
 });
 
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
