@@ -119,13 +119,30 @@ let pool = null;
 let state = structuredClone(DEFAULT_STATE);
 const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
-const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
+const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
   getLimiter: limited,
   getLimit: () => process.env.AI_MAX_REQUESTS_PER_DAY
 });
+const budgetedCompletion = createBudgetedCompletion({
+  getPool: () => pool,
+  getConfig: () => ({
+    dailyLimitUsd: process.env.AI_DAILY_BUDGET_USD,
+    inputUsdPer1M: process.env.OPENAI_INPUT_USD_PER_1M,
+    outputUsdPer1M: process.env.OPENAI_OUTPUT_USD_PER_1M,
+    maxInputChars: process.env.AI_MAX_INPUT_CHARS || 100000,
+    maxOutputTokens: process.env.AI_MAX_OUTPUT_TOKENS || 5000
+  })
+});
+function createBudgetedOpenAI(OpenAI, options) {
+  const client = createBudgetedOpenAI(OpenAI, options);
+  const rawCreate = client.chat.completions.create.bind(client.chat.completions);
+  const budgetClient = { chat: { completions: { create: rawCreate } } };
+  client.chat.completions.create = (args) => budgetedCompletion(budgetClient, args);
+  return client;
+}
 function sanitizeJson(value, depth = 0) {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'string') return value.slice(0, 10000);
@@ -174,6 +191,7 @@ async function initStorage() {
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
+    await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
     const previousProbe = await pool.query('SELECT startup_id FROM autorevenue_ai_persistence_probe WHERE id = 1');
@@ -730,7 +748,7 @@ app.post('/api/ai/test', requireAuth, limited('ai-test', 3, 10 * 60 * 1000), aiD
   }
   try {
     const OpenAI = require('openai');
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 0 });
+    const client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 0 });
     const completion = await client.chat.completions.create({
       model: process.env.OPENAI_MODEL,
       messages: [{ role: 'user', content: 'Reply with exactly: AutoRevenue AI connection successful.' }],
@@ -758,7 +776,7 @@ app.post('/api/generate', requireAuth, limited('generate', 30, 60 * 60 * 1000), 
   if (!process.env.OPENAI_MODEL) return res.status(503).json({ error: 'Set OPENAI_MODEL to a model available to your API project.' });
   if (typeof prompt !== 'string' || prompt.length > 6000) return res.status(400).json({ error: 'Prompt must be 6,000 characters or fewer.' });
   try {
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are AutoRevenue AI, a practical business strategy and marketing assistant. Create original, lawful, realistic business materials. Do not promise earnings or fabricate market research, prices, audience sizes, affiliate terms, or performance data. Clearly label assumptions and distinguish estimates from verified facts. Prioritize low-cost experiments, customer value, and measurable validation. Never claim that you published, purchased, contacted, or executed anything.';
     const user = 'Task type: ' + String(type).slice(0, 80) + '\nNiche: ' + String(niche).slice(0, 160) + '\nRequest: ' + (prompt || 'Suggest a practical next step.');
     const completion = await client.chat.completions.create({
@@ -783,7 +801,7 @@ app.post('/api/experiments/build', requireAuth, limited('experiment-build', 5, 6
   const opportunity=(state.opportunities||[]).find(x=>String(x.id)===opportunityId);
   if(!opportunity) return res.status(404).json({error:'Saved opportunity not found. Refresh the workspace and try again.'});
   try {
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const system='You are a rigorous small-business experiment designer. Return only valid JSON. Use only supplied opportunity details and clearly label every estimate or hypothesis. Do not invent verified market prices, demand, customer counts, conversion rates, margins, sales or earnings. Never treat a hypothetical price or threshold as actual. Prefer a 7-day, zero-spend validation test. No spam, deceptive claims, unsolicited messages, or sharing personal data. Any paid activity, customer contact, publication, or external action requires owner approval.';
     const prompt='Design a practical experiment for this saved opportunity: '+JSON.stringify({title:opportunity.title,customer:opportunity.customer,problem:opportunity.problem,offer:opportunity.offer,monetization:opportunity.monetization,startupCostLow:opportunity.startupCostLow,startupCostHigh:opportunity.startupCostHigh,validationDays:opportunity.validationDays,validationSteps:opportunity.validationSteps,assumptions:opportunity.assumptions,mainRisk:opportunity.mainRisk,confidence:opportunity.confidence})+'. Return JSON with exactly: {"targetCustomer":"...","problem":"...","offer":"...","pricingHypothesis":"... label as unverified","costModel":{"oneTimeCostEstimateUSD":0,"variableCostPerSaleEstimateUSD":0,"priceHypothesisUSD":0,"breakEvenSalesAtHypothesis":0,"formula":"...","assumptions":["..."]},"sevenDayPlan":[{"day":1,"task":"...","evidenceToCapture":"..."}],"successThreshold":"measurable proposed threshold, explicitly a test assumption","failureOrPivotThreshold":"measurable proposed threshold, explicitly a test assumption","campaign":{"name":"...","channel":"...","goal":"...","draft":"..."},"content":{"title":"...","type":"...","draft":"..."},"risks":["..."],"nextAction":"..."}. Use 7 daily entries. If costs/prices are unknown, use zero/null where needed and explain missing inputs; do not manufacture numeric precision. Keep all copy truthful and label the campaign/content as drafts.';
     const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1800});
@@ -812,7 +830,7 @@ app.post('/api/opportunities/analyze', requireAuth, limited('opportunity-analysi
   const strategy = String(req.body?.strategy || 'Compare all strategies').slice(0, 100);
   if (!niche) return res.status(400).json({ error: 'Enter a niche or industry first.' });
   try {
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are a rigorous small-business opportunity analyst. Return only valid JSON. Do not claim to have performed live market research. Do not fabricate search volumes, competitors, prices, demand, conversion rates, affiliate terms or earnings. Treat every score and cost as a hypothesis or estimate that requires validation. Recommend legal, ethical, low-cost tests. Avoid spam and deceptive marketing.';
     const prompt = 'Analyze the niche: ' + niche + '. Strategy preference: ' + strategy + '. User focus: ' + focus + '. Return JSON exactly shaped as {"opportunities":[{"title":"...","customer":"specific target customer","problem":"painful problem","offer":"proposed offer","monetization":"how it could earn revenue","startupCostLow":0,"startupCostHigh":0,"validationDays":7,"timeToFirstSaleDaysLow":7,"timeToFirstSaleDaysHigh":30,"painScore":1,"customerClarityScore":1,"marginPotentialScore":1,"executionEaseScore":1,"validationEaseScore":1,"competitionRiskScore":1,"confidence":"low|medium|high","confidenceReason":"...","unitEconomicsToVerify":["price or commission","variable costs","fulfillment/time cost"],"assumptions":["..."],"validationSteps":["...","...","..."],"mainRisk":"..."}]}. Provide 3 distinct ideas. Cost fields are USD estimates, scores are 1-5 where 5 is favorable except competitionRiskScore where 5 means high risk. Time-to-first-sale is a planning range, not a promise. Do not invent expected sales, revenue, conversion rates, margins, demand, pricing, affiliate terms or earnings. Never present gross margin or monthly profit as known unless actual inputs are provided. No unsupported facts; put uncertain points in assumptions. Each validation plan must be possible without spending money or contacting people without consent.';
     const completion = await client.chat.completions.create({ model: process.env.OPENAI_MODEL, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], max_completion_tokens: 3000 });
@@ -1168,7 +1186,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
   };
   try{
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
     const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
     const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
     const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
@@ -1244,7 +1262,7 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
   if(!task)return res.status(404).json({error:'Agent task not found.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check OPENAI_API_KEY and OPENAI_MODEL.'});
   try{
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
     const seoTask=/seo|search visibility|indexation|crawl|canonical|structured data|core web vitals/i.test([task.title,task.detail,task.type].join(' '));
     const seoStandard=seoTask?' For SEO work, act as a technical SEO engineer, not only a metadata writer. Audit crawling, rendering, indexation, HTTP status/headers, robots.txt, XML sitemaps, canonicals, redirect chains, crawl traps, URL architecture, internal linking, hreflang, semantic HTML, accurate Schema.org JSON-LD, LCP/INP/CLS, image and script payloads, Search Console/GA4/server-log evidence, controlled experiments, and CI/CD SEO regression checks as relevant. Audit before recommending; cite observed evidence and coverage; distinguish verified facts from hypotheses; never fabricate rankings, traffic, search volume, backlinks, crawl counts, or results. Prioritize by impact, confidence, effort, and page-template coverage. Provide affected URLs/templates, implementation-ready steps, staging validation, rollback considerations, and measurable KPIs. Production edits, publishing, spending, outreach, and external data sharing require explicit owner approval. Follow docs/SEO_AGENT_STANDARD.md as the detailed operating standard.' : '';
     const system='You are AutoRevenue AI, an approval-first operations planner. Return only valid JSON. Build a practical, low-cost internal work plan for the task. Do not invent facts, market research, prices, customer demand, or results. Separate assumptions from known task details. Default to $0 spend and no external contact or publication. Any step involving money, publishing, outreach, sharing data, or purchases must be marked approvalRequired=true and must not be executed.'+seoStandard;
@@ -1336,7 +1354,7 @@ async function prepareHighestPriorityTaskPlan(tasks) {
   );
   if (Number(budget.rows[0]?.hit_count||0)>maxRequests) return { prepared:false, reason:'daily_ai_request_limit_reached' };
 
-  const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
   const system='You are AutoRevenue AI, an approval-first operations planner. Return only valid JSON. Create a practical, low-cost internal work plan. Do not invent facts, market research, prices, customer demand, or results. Default to $0 spend and no external contact or publication. Any step involving money, publishing, outreach, sharing data, or purchases must be marked approvalRequired=true and must not be executed.';
   const prompt='Prepare a work plan for this highest-priority saved task. Title: '+task.title+'. Details: '+task.detail+'. Type: '+task.type+'. Return JSON with exactly: operation (string; must be review_workspace_evidence), objective (string), assumptions (array of strings), steps (array of 3-6 objects with step, ownerAction, successCheck, approvalRequired boolean), successMetric (string), target (string), budgetCapUsd (number; must be 0), timeboxDays (integer 1-14), risks (array of strings), nextAction (string). First action must be achievable without spending money or contacting anyone.';
   const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1400});
@@ -1449,7 +1467,7 @@ app.post('/api/automation/run', requireAuth, limited('automation', 5, 60 * 60 * 
     const niche = String(req.body?.niche || state.settings.niche || '').slice(0, 160);
     const strategies = Array.isArray(req.body?.strategies) ? req.body.strategies.slice(0, 8) : state.settings.strategies;
     if (!niche.trim()) return res.status(400).json({ error: 'Set a primary niche in Settings before running automation.' });
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are the planning engine for AutoRevenue AI. Return only valid JSON. Create realistic, lawful, low-cost business experiments. Do not invent market research, prices, audience sizes, affiliate terms, or performance data. Label assumptions and estimates. Do not propose spam, deceptive claims, or unauthorized use of personal data. Never claim to publish, spend, contact customers, or execute external actions.';
     const prompt = 'Build one coordinated starter plan for niche: ' + niche + '. Allowed strategies: ' + strategies.join(', ') + '. Return JSON with exactly these keys: opportunityTitle (string), opportunityDescription (string), validationSteps (array of 3 strings), campaignName (string), campaignChannel (string), campaignGoal (string), campaignDuration (string), campaignPlan (string), contentTitle (string), contentType (string), contentDraft (string), nextStep (string). Include a 7- or 14-day measurable test, low-cost assumptions, and a clear ethical call to action. This is a draft plan only; no external actions.';
     const completion = await client.chat.completions.create({
@@ -1544,7 +1562,7 @@ app.post('/api/optimization/analyze', requireAuth, limited('optimization', 3, 60
       netBalanceActivity: Number(stripeSnapshot.transactions.reduce((n,t)=>n+t.net,0).toFixed(2)),
       payouts: stripeSnapshot.payouts.slice(0, 50)
     };
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 30000, maxRetries: 0 });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 30000, maxRetries: 0 });
     const system = 'You are the revenue optimization analyst for a small business. Return only valid JSON. Analyze only the supplied workspace data. Never invent performance, market demand, conversion rates, revenue, costs, customer counts, or causes. Clearly distinguish observed facts from hypotheses. Campaign-attributed revenue is not necessarily collected cash; do not add it to the ledger. Stripe webhook-generated ledger entries are excluded from manual ledger totals to prevent double-counting; analyze Stripe totals separately. Do not recommend ad spend, purchases, subscriptions, or paid services without explicitly marking them as requiring owner approval. Prioritize low-cost, measurable actions. If data is sparse, say so and recommend what to measure before drawing conclusions.';
     const prompt = 'Analyze this AutoRevenue AI workspace snapshot and return JSON exactly shaped as {"executiveSummary":"...","dataGaps":["..."],"recommendations":[{"priority":"High|Medium|Low","action":"specific action","reason":"evidence from supplied data or clearly labeled hypothesis","metric":"what to measure","effort":"Low|Medium|High","confidence":"High|Medium|Low","requiresApproval":false}]}. Give 3 to 5 ranked recommendations. Include at least one measurement/data-quality action when evidence is limited. Do not suggest that any action has already been taken. Snapshot: ' + JSON.stringify(snapshot);
     const completion = await client.chat.completions.create({
