@@ -74,6 +74,29 @@ function renderSearchConsole(report){
  const pages=(report.pageRows||[]).slice(0,8).map(x=>'<div class="record"><div><strong>'+esc(x.page)+'</strong><small>'+esc(x.clicks)+' clicks · '+esc(x.impressions)+' impressions</small></div></div>').join('');
  $('#seo-gsc-result').innerHTML='<div class="metrics">'+metrics.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('')+'</div><p class="muted">'+esc(report.siteUrl)+' · '+esc(report.startDate)+' to '+esc(report.endDate)+'</p><h4>Keyword opportunities · observed Search Console data</h4>'+(opportunities||'<div class="empty">No queries outside the top three with impressions were returned. Fetch a longer date range or check again after more data accumulates.</div>')+'<p class="muted footnote">Priority scores are transparent triage heuristics using impressions, position band and relative CTR within the report; they are not ranking, traffic or revenue forecasts. Average position is aggregated across the selected date range and is not a fixed rank.</p><h4>Top queries</h4>'+(rows||'<div class="empty">No query rows returned.</div>')+'<h4>Top pages</h4>'+(pages||'<div class="empty">No page rows returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p>';
 }
+$('#seo-keyword-run').addEventListener('click',async()=>{
+ const button=$('#seo-keyword-run'),status=$('#seo-keyword-status'),box=$('#seo-keyword-results');
+ const website=$('#seo-keyword-website').value.trim()||$('#seo-target-url').value.trim();
+ const seedTerms=$('#seo-keyword-seeds').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,20);
+ button.disabled=true;status.textContent='Analyzing Search Console queries, crawl pages and seed topics…';box.textContent='Building evidence-based keyword research…';
+ try{
+  const data=await api('/api/seo/keyword-research',{method:'POST',body:JSON.stringify({website,seedTerms})});
+  const r=data.report,e=r.evidence||{};
+  const fmt=n=>Number(n||0).toLocaleString();
+  const clusters=(r.clusters||[]).map(c=>'<article class="record"><div><strong>'+esc(c.name)+'</strong><small>'+esc(c.intent)+' intent · '+esc(c.keywords.length)+' observed queries · '+fmt(c.totalImpressions)+' impressions · '+fmt(c.totalClicks)+' clicks · priority '+esc(c.priorityScore||'—')+'</small><p>'+c.keywords.slice(0,6).map(k=>esc(k.query)+' ('+fmt(k.impressions)+' impressions, position '+Number(k.averagePosition||0).toFixed(1)+')').join(' · ')+'</p></div></article>').join('');
+  const keywords=(r.measuredKeywords||[]).slice(0,30).map(k=>'<article class="record"><div><strong>'+esc(k.query)+'</strong><small>'+esc(k.intent)+' · '+fmt(k.impressions)+' impressions · '+fmt(k.clicks)+' clicks · '+(Number(k.ctr||0)*100).toFixed(2)+'% CTR · avg. position '+Number(k.averagePosition||0).toFixed(1)+' · priority '+esc(k.priorityScore)+'</small><p>'+(k.mappedPage?'Suggested page: '+esc(k.mappedPage.title)+' · '+esc(k.mappedPage.url):'No confident page match from the crawl sample.')+'</p></div></article>').join('');
+  const seeds=(r.seedSuggestions||[]).map(x=>'<article class="record"><div><strong>'+esc(x.query)+'</strong><small>'+esc(x.intent)+' intent · '+esc(x.status)+'</small><p>'+esc(x.note)+'</p></div></article>').join('');
+  const limitations=(r.limitations||[]).map(x=>'<li>'+esc(x)+'</li>').join('');
+  box.innerHTML='<div class="metrics"><article class="metric"><span>Observed queries</span><strong>'+fmt(e.queryCount)+'</strong></article><article class="metric"><span>Crawled pages</span><strong>'+fmt(e.crawledPages)+'</strong></article><article class="metric"><span>Keyword clusters</span><strong>'+fmt((r.clusters||[]).length)+'</strong></article><article class="metric"><span>Seed topics</span><strong>'+fmt((r.seedSuggestions||[]).length)+'</strong></article></div>'+
+   '<p class="muted">'+esc(r.website||'Seed research only')+(e.searchConsoleRange?' · Search Console '+esc(e.searchConsoleRange.startDate)+' to '+esc(e.searchConsoleRange.endDate):' · No matching Search Console report')+'</p>'+
+   '<h4>Keyword clusters</h4>'+(clusters||'<div class="empty">No observed Search Console keyword clusters yet. Add seed topics to create an unvalidated research list.</div>')+
+   '<h4>Measured keyword opportunities</h4>'+(keywords||'<div class="empty">No measured query rows available for this property and date range.</div>')+
+   '<h4>Unvalidated seed topics</h4>'+(seeds||'<p class="muted">No seed topics supplied.</p>')+
+   '<h4>Evidence limits</h4><ul>'+limitations+'</ul><p class="muted footnote">'+esc(e.metricsNote||'Seed topics are research prompts, not measured demand.')+'</p>';
+  status.textContent='Research complete · measured Search Console data and unvalidated seeds are separated.';
+ }catch(error){box.textContent=error.message;status.textContent='Research could not be completed.'}
+ finally{button.disabled=false}
+});
 function renderPageSpeed(report){
  const scores=Object.entries(report.scores||{}).map(([k,v])=>'<article class="metric"><span>'+esc(k.replace(/-/g,' '))+'</span><strong>'+esc(v==null?'—':v+'/100')+'</strong></article>').join('');
  const metrics=Object.entries(report.labMetrics||{}).map(([k,v])=>'<div class="record"><div><strong>'+esc(k.toUpperCase())+'</strong><small>'+esc(v?.displayValue||'Not available')+'</small></div></div>').join('');
