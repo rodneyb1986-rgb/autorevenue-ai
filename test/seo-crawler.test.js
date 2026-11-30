@@ -27,7 +27,7 @@ test('technical SEO parser flags noindex, missing H1, and invalid JSON-LD', () =
 
 test('robots.txt parser selects the most specific matching user-agent groups', () => {
   const { parseRobotsRules } = require('../lib/seo-crawler');
-  const rules = parseRobotsRules('User-agent: *\\nDisallow: /private\\n\\nUser-agent: AutoRevenueSEOAudit\\nAllow: /private/public\\nDisallow: /secret');
+  const rules = parseRobotsRules('User-agent: *\nDisallow: /private\n\nUser-agent: AutoRevenueSEOAudit\nAllow: /private/public\nDisallow: /secret');
   assert.deepEqual(rules, [{ allow: true, path: '/private/public' }, { allow: false, path: '/secret' }]);
 });
 
