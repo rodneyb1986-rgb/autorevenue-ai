@@ -226,16 +226,17 @@ async function refreshSeoApprovalQueue(){
    (t.plan?'<div class="agent-task-plan"><b>Work plan · '+esc(t.plan.timeboxDays)+' days · Budget cap '+money(t.plan.budgetCapUsd)+'</b><p>'+esc(t.plan.objective)+'</p><p>'+esc(t.plan.steps.map(x=>x.step+' — '+x.ownerAction).join(' · '))+'</p></div>':'')+
    '<div class="button-row">'+(t.status!=='Approved'?'<button class="mini" data-seo-task-plan="'+esc(t.id)+'">'+(t.plan?'Rebuild work plan':'Build work plan')+'</button>':'')+
    (t.plan&&t.status!=='Approved'?'<button class="mini primary" data-seo-task-approve="'+esc(t.id)+'">Approve this task</button>':'')+
-   (t.status==='Approved'?'<span class="tag">APPROVED · PLAN ONLY</span>':'')+
+   (t.status==='Approved'?'<button class="mini primary" data-seo-task-execute="'+esc(t.id)+'">Run approved analysis</button>':'')+(t.status==='Approved'?'<span class="tag">APPROVED · READY</span>':'')+(t.executionResult?'<div class="agent-task-plan"><b>Execution result · '+esc(t.executionResult.status)+'</b><p>Completed '+esc(new Date(t.executionResult.completedAt).toLocaleString())+'</p><p>'+esc(t.executionResult.nextAction)+'</p><pre>'+esc(JSON.stringify(t.executionResult.evidence,null,2))+'</pre></div>':'')+
    (t.status!=='Dismissed'?'<button class="mini secondary" data-seo-task-dismiss="'+esc(t.id)+'">Reject / dismiss</button>':'')+
    '</div><small class="muted">Approval authorizes the internal plan only. Publishing, spending, outreach, and website changes still require separate approval.</small></div></article>').join('');
  }catch(error){box.innerHTML='<div class="empty">Could not load approval queue: '+esc(error.message)+'</div>';}
 }
 $('#seo-approval-queue').addEventListener('click',async e=>{
- const plan=e.target.closest('[data-seo-task-plan]'),approve=e.target.closest('[data-seo-task-approve]'),dismiss=e.target.closest('[data-seo-task-dismiss]');
- const button=plan||approve||dismiss;if(!button)return;button.disabled=true;
+ const plan=e.target.closest('[data-seo-task-plan]'),approve=e.target.closest('[data-seo-task-approve]'),dismiss=e.target.closest('[data-seo-task-dismiss]'),execute=e.target.closest('[data-seo-task-execute]');
+ const button=plan||approve||dismiss||execute;if(!button)return;button.disabled=true;
  try{
   if(plan){await api('/api/agent/tasks/'+encodeURIComponent(plan.dataset.seoTaskPlan)+'/plan',{method:'POST',body:JSON.stringify({})});}
+  if(execute){await api('/api/agent/tasks/'+encodeURIComponent(execute.dataset.seoTaskExecute)+'/execute',{method:'POST',body:JSON.stringify({})});}
   if(approve){await api('/api/agent/tasks/'+encodeURIComponent(approve.dataset.seoTaskApprove),{method:'PATCH',body:JSON.stringify({status:'Approved',note:'Approved from SEO Super Agent approval queue.'})});}
   if(dismiss){if(!confirm('Reject and dismiss this SEO recommendation?')){button.disabled=false;return;}await api('/api/agent/tasks/'+encodeURIComponent(dismiss.dataset.seoTaskDismiss),{method:'PATCH',body:JSON.stringify({status:'Dismissed',note:'Rejected from SEO Super Agent approval queue.'})});}
   await refreshSeoApprovalQueue();
