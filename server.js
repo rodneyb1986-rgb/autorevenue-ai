@@ -137,7 +137,7 @@ const budgetedCompletion = createBudgetedCompletion({
   })
 });
 function createBudgetedOpenAI(OpenAI, options) {
-  const client = createBudgetedOpenAI(OpenAI, options);
+  const client = new OpenAI(options);
   const rawCreate = client.chat.completions.create.bind(client.chat.completions);
   const budgetClient = { chat: { completions: { create: rawCreate } } };
   client.chat.completions.create = (args) => budgetedCompletion(budgetClient, args);
