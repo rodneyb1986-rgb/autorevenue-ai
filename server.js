@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
+const { buildSeoStagingProposal } = require('./lib/seo-staging');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
@@ -1518,6 +1519,20 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
     res.json({ok:true,task:next.agentTasks.find(x=>x.id===req.params.id)});
   }catch(error){console.error('Approved task analysis failed:',error.message);res.status(500).json({error:'Approved analysis could not be completed.'});}
 });
+app.post('/api/agent/tasks/:id/staging-proposal',requireAuth,limited('seo-staging-proposal',10,60*60*1000),async(req,res)=>{
+  const next=structuredClone(state),task=(next.agentTasks||[]).find(x=>x.id===req.params.id);
+  if(!task)return res.status(404).json({error:'Agent task not found.'});
+  if(!String(task.type||'').startsWith('seo_'))return res.status(400).json({error:'Staging proposals are only supported for SEO tasks.'});
+  if(task.stagingProposal)return res.status(409).json({error:'A staging proposal already exists. Review the saved proposal.'});
+  try{
+    const proposal=buildSeoStagingProposal(task);
+    task.stagingProposal=proposal;task.updatedAt=proposal.generatedAt;
+    task.executionLog=[{at:proposal.generatedAt,event:'seo_staging_proposal_prepared',status:task.status,note:'Prepared reviewable staging proposal artifacts. No changes were applied.'},...(task.executionLog||[])].slice(0,50);
+    await saveState(next);
+    res.json({ok:true,task,proposal});
+  }catch(error){res.status(409).json({error:error.message||'Could not prepare the staging proposal.'});}
+});
+
 app.post('/api/agent/tasks/:id/result',requireAuth,async(req,res)=>{
   const outcome=String(req.body?.outcome||'').trim().slice(0,1000);
   const actual=String(req.body?.actual||'').trim().slice(0,300);
