@@ -192,6 +192,11 @@ async function initStorage() {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
+    await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_projects_customer_idx ON autorevenue_ai_seo_projects(customer_id, created_at DESC)");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, report_type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_reports_customer_idx ON autorevenue_ai_seo_reports(customer_id, created_at DESC)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
@@ -364,6 +369,71 @@ app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1
   await saveState(next);
   res.json({token,expiresIn:30*24*60*60});
 });
+
+async function requireSeoEntitlement(email) {
+  const active = (state.subscriptions || []).some(x =>
+    normalizeCustomerEmail(x.customerEmail) === email &&
+    ['active','trialing'].includes(String(x.status || '').toLowerCase()) &&
+    /seo/i.test(String(x.productName || ''))
+  );
+  return active;
+}
+async function customerSeoTenant(email) {
+  if (!pool) throw new Error('Customer SEO workspace requires PostgreSQL storage.');
+  const result = await pool.query(
+    'INSERT INTO autorevenue_ai_seo_customers (email) VALUES ($1) ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id,email',
+    [email]
+  );
+  return result.rows[0];
+}
+function validCustomerWebsite(value) {
+  try {
+    const u = new URL(String(value || '').trim());
+    return ['http:','https:'].includes(u.protocol) && !u.username && !u.password &&
+      !['localhost','127.0.0.1','::1'].includes(u.hostname.toLowerCase()) &&
+      !/^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)/.test(u.hostname);
+  } catch { return false; }
+}
+app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to use SEO projects.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const result = await pool.query('SELECT p.id,p.name,p.website,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_seo_reports r WHERE r.project_id=p.id AND r.customer_id=p.customer_id) AS report_count FROM autorevenue_ai_seo_projects p WHERE p.customer_id=$1 ORDER BY p.created_at DESC',[tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,projects:result.rows});
+  } catch(error) { console.error('Customer SEO projects failed:',error.message); res.status(503).json({error:'Customer SEO workspace is temporarily unavailable.'}); }
+});
+app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
+  const name=String(req.body?.name||'').trim().slice(0,120), website=String(req.body?.website||'').trim().slice(0,2048);
+  if(name.length<2||!validCustomerWebsite(website)) return res.status(400).json({error:'Enter a project name and a public http(s) website URL.'});
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to create projects.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query('INSERT INTO autorevenue_ai_seo_projects (customer_id,name,website) VALUES ($1,$2,$3) ON CONFLICT (customer_id,website) DO UPDATE SET name=EXCLUDED.name RETURNING id,name,website,created_at',[tenant.id,name,new URL(website).origin]);
+    res.status(201).json({ok:true,project:result.rows[0]});
+  } catch(error) { console.error('Customer SEO project create failed:',error.message); res.status(503).json({error:'Could not save this project right now.'}); }
+});
+app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('customer-seo-audit',3,60*60*1000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const audit=await crawlWebsite(owned.rows[0].website);
+    const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'technical_audit',audit]);
+    res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
+  } catch(error) { console.error('Customer SEO audit failed:',error.message); res.status(400).json({error:'The audit could not be completed. Check the website URL and retry.'}); }
+});
+app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const reports=await pool.query('SELECT id,report_type,payload,created_at FROM autorevenue_ai_seo_reports WHERE project_id=$1 AND customer_id=$2 ORDER BY created_at DESC LIMIT 50',[req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,reports:reports.rows});
+  } catch(error) { console.error('Customer SEO reports failed:',error.message); res.status(503).json({error:'Reports are temporarily unavailable.'}); }
+});
+
 app.get('/api/customer/account', customerSession, (req,res) => {
   const email = req.customerEmail;
   const orders = (state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid').map(o => ({
