@@ -1560,7 +1560,8 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
         const sampledUrls=[...new Set((audit.pages||[]).map(page=>String(page.url||'')).filter(Boolean))].slice(0,5);
         if(!sampledUrls.length)throw new Error('The saved crawl has no sampled URLs to inspect.');
         const indexingResults=await Promise.all(sampledUrls.map(url=>inspectUrlIndexing({accessToken:token,siteUrl,inspectionUrl:url})));
-        const pageMetric=(report,url)=>(report.pageRows||[]).find(row=>{try{return new URL(row.page).href.replace(/\\/+$/,'')===new URL(url).href.replace(/\\/+$/,'');}catch{return row.page===url;}})||{page:url,clicks:0,impressions:0,ctr:0,position:null};
+        const normalizePageUrl=value=>{const href=new URL(value).href;return href.endsWith('/')?href.slice(0,-1):href;};
+        const pageMetric=(report,url)=>(report.pageRows||[]).find(row=>{try{return normalizePageUrl(row.page)===normalizePageUrl(url);}catch{return row.page===url;}})||{page:url,clicks:0,impressions:0,ctr:0,position:null};
         const pageComparisons=sampledUrls.map(url=>{
           const before=pageMetric(priorWindow,url),after=pageMetric(currentWindow,url);
           return {url,prior:{startDate:priorStartDate,endDate:priorEndDate,clicks:Number(before.clicks)||0,impressions:Number(before.impressions)||0,ctr:Number(before.ctr)||0,averagePosition:before.position??null},current:{startDate,endDate,clicks:Number(after.clicks)||0,impressions:Number(after.impressions)||0,ctr:Number(after.ctr)||0,averagePosition:after.position??null}};
