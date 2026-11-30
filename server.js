@@ -7,7 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { buildSeoStagingProposal } = require('./lib/seo-staging');
-const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
+const { googleAccessToken, searchConsoleReport, inspectUrlIndexing, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
 const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provider');
@@ -1542,7 +1542,36 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
       const audit=(state.seoAudits||[]).find(a=>a.id===current.recordId);
       if(!audit)return res.status(409).json({error:'The source SEO audit is no longer available. Re-run the audit and create a fresh task.'});
       const matching=(audit.issues||[]).filter(issue=>current.detail.includes(issue.url)||current.title.toLowerCase().includes(String(issue.code||'').replaceAll('_',' ')));
-      evidence={operation:'read_only_seo_evidence_review',site:audit.target,auditDate:audit.startedAt,pagesCrawled:audit.pagesCrawled,sourceIssueCount:matching.length,sourceIssues:matching.slice(0,10).map(issue=>({code:issue.code,severity:issue.severity,url:issue.url,message:issue.message})),affectedUrls:[...new Set(matching.map(x=>x.url).filter(Boolean))].slice(0,10),limitations:['This execution reviewed saved crawl evidence only.','No website files, metadata, code, content, or settings were changed.','Implementation and publication still require a separate explicit approval and a supported deployment workflow.']};
+      const isIndexBaseline=/index|search console|measurement baseline/i.test(String(current.title||'')+' '+String(current.detail||''));
+      if(isIndexBaseline){
+        const host=new URL(audit.target).hostname.toLowerCase();
+        const savedProperty=(state.seoSearchConsoleReports||[]).find(report=>{try{const p=String(report.siteUrl||'');return (p.startsWith('sc-domain:')?p.slice(10).toLowerCase():new URL(p).hostname.toLowerCase())===host;}catch{return false;}});
+        const siteUrl=String(process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||savedProperty?.siteUrl||'').trim();
+        if(!siteUrl)throw new Error('Connect Google Search Console and select the verified property for '+host+' before running an indexing baseline.');
+        const token=state.googleOAuth?.refreshTokenEncrypted
+          ? await refreshAccessToken({refreshToken:decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET})
+          : await googleAccessToken(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+        const utcDay=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+        const endDate=utcDay(-3),startDate=utcDay(-30),priorEndDate=utcDay(-31),priorStartDate=utcDay(-58);
+        const [currentWindow,priorWindow]=await Promise.all([
+          searchConsoleReport({accessToken:token,siteUrl,startDate,endDate}),
+          searchConsoleReport({accessToken:token,siteUrl,startDate:priorStartDate,endDate:priorEndDate})
+        ]);
+        const sampledUrls=[...new Set((audit.pages||[]).map(page=>String(page.url||'')).filter(Boolean))].slice(0,5);
+        if(!sampledUrls.length)throw new Error('The saved crawl has no sampled URLs to inspect.');
+        const indexingResults=await Promise.all(sampledUrls.map(url=>inspectUrlIndexing({accessToken:token,siteUrl,inspectionUrl:url})));
+        const pageMetric=(report,url)=>(report.pageRows||[]).find(row=>{try{return new URL(row.page).href.replace(/\\/$/,'')===new URL(url).href.replace(/\\/$/,'');}catch{return row.page===url;}})||{page:url,clicks:0,impressions:0,ctr:0,position:null};
+        const pageComparisons=sampledUrls.map(url=>{
+          const before=pageMetric(priorWindow,url),after=pageMetric(currentWindow,url);
+          return {url,prior:{startDate:priorStartDate,endDate:priorEndDate,clicks:Number(before.clicks)||0,impressions:Number(before.impressions)||0,ctr:Number(before.ctr)||0,averagePosition:before.position??null},current:{startDate,endDate,clicks:Number(after.clicks)||0,impressions:Number(after.impressions)||0,ctr:Number(after.ctr)||0,averagePosition:after.position??null}};
+        });
+        const nextGsc=structuredClone(state);nextGsc.seoSearchConsoleReports=Array.isArray(nextGsc.seoSearchConsoleReports)?nextGsc.seoSearchConsoleReports:[];
+        nextGsc.seoSearchConsoleReports.unshift({...currentWindow,reportPurpose:'approved_indexing_baseline_current_window'});nextGsc.seoSearchConsoleReports.unshift({...priorWindow,reportPurpose:'approved_indexing_baseline_prior_window'});
+        nextGsc.seoSearchConsoleReports=nextGsc.seoSearchConsoleReports.slice(0,30);await saveState(nextGsc);
+        evidence={operation:'approved_search_console_indexing_baseline',site:audit.target,property:siteUrl,sampledUrlCount:sampledUrls.length,reportingWindows:{prior:{startDate:priorStartDate,endDate:priorEndDate},current:{startDate,endDate},comparison:'Two adjacent 28-day windows; final data requested with a three-day lag.'},indexInspection:indexingResults,pageComparisons,limitations:['Google URL Inspection reports the latest known indexed state and is not a live crawl or guarantee of current search results.','Search Console page rows may omit URLs with no reportable data; zero-valued rows here mean no row was returned for that URL in that window, not proof of zero indexing.','Average position is a period-level metric, not an exact rank or proof of causation.','No website files, metadata, code, content, or settings were changed.']};
+      }else{
+        evidence={operation:'read_only_seo_evidence_review',site:audit.target,auditDate:audit.startedAt,pagesCrawled:audit.pagesCrawled,sourceIssueCount:matching.length,sourceIssues:matching.slice(0,10).map(issue=>({code:issue.code,severity:issue.severity,url:issue.url,message:issue.message})),affectedUrls:[...new Set(matching.map(x=>x.url).filter(Boolean))].slice(0,10),limitations:['This execution reviewed saved crawl evidence only.','No website files, metadata, code, content, or settings were changed.','Implementation and publication still require a separate explicit approval and a supported deployment workflow.']};
+      }
     }else{
       const revenue=Array.isArray(state.revenue)?state.revenue:[];
       const manual=revenue.filter(row=>!row.checkoutSessionId&&!/^Stripe sale:/i.test(String(row.source||'')));
