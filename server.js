@@ -1659,6 +1659,56 @@ app.post('/api/email/washburn-seo-proposal', requireAuth, limited('proposal-emai
   }
 });
 
+app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 * 1000), async (req,res) => {
+  try {
+    const offer = String(req.body?.offer || '').trim();
+    const allowed = new Set([
+      'rankpilot-keyword-research-149',
+      'rankpilot-growth-strategy-399',
+      'rankpilot-professional-strategy-799',
+      'rankpilot-growth-management-499-month',
+      'rankpilot-premium-management-999-month'
+    ]);
+    if (!allowed.has(offer)) return res.status(400).json({error:'Choose a valid RankPilot service.'});
+    if (String(req.body?.websiteTrap || '').trim()) return res.status(400).json({error:'Unable to process this request.'});
+    const businessName=String(req.body?.businessName||'').trim().slice(0,120);
+    const contactName=String(req.body?.contactName||'').trim().slice(0,120);
+    const businessWebsite=String(req.body?.businessWebsite||'').trim().slice(0,500);
+    const email=String(req.body?.email||'').trim().slice(0,254);
+    const notes=String(req.body?.notes||'').trim().slice(0,500);
+    if(!businessName||!contactName||!email.includes('@')) return res.status(400).json({error:'Enter your business name, contact name and a valid email.'});
+    let parsedWebsite;
+    try { parsedWebsite=new URL(businessWebsite); } catch { return res.status(400).json({error:'Enter a valid website URL including https://'}); }
+    if(!['http:','https:'].includes(parsedWebsite.protocol)) return res.status(400).json({error:'Website must use http or https.'});
+    const product=(state.products||[]).find(x=>x.key===offer&&x.active);
+    if(!product) return res.status(503).json({error:'This service is temporarily unavailable. Please try again later.'});
+    const baseUrl=new URL(String(process.env.APP_BASE_URL||'').trim());
+    if(!['http:','https:'].includes(baseUrl.protocol)) return res.status(503).json({error:'Checkout is not configured.'});
+    const stripe=getStripeClient();
+    const session=await stripe.checkout.sessions.create({
+      mode:product.billing==='subscription'?'subscription':'payment',
+      line_items:[{price_data:{
+        currency:'usd',
+        product_data:{name:product.name,description:product.description,metadata:{productId:product.id,productKey:product.key}},
+        unit_amount:Math.round(Number(product.amount)*100),
+        ...(product.billing==='subscription'?{recurring:{interval:product.interval||'month'}}:{})
+      },quantity:1}],
+      customer_email:email,
+      success_url:baseUrl.origin+'/seo-services.html?checkout=success&session_id={CHECKOUT_SESSION_ID}',
+      cancel_url:baseUrl.origin+'/seo-services.html?checkout=cancelled',
+      allow_promotion_codes:true,
+      metadata:{
+        productId:product.id,productName:product.name,productType:'digital',billing:product.billing,
+        businessName,contactName,businessWebsite,customerNotes:notes
+      }
+    });
+    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:true});
+  } catch(error) {
+    console.error('Public RankPilot checkout failed:',error.message);
+    res.status(502).json({error:'Secure checkout could not start. Please try again or contact support.'});
+  }
+});
+
 app.get('*', (req, res) => {
   const file = path.join(PUBLIC, 'index.html');
   if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
@@ -1666,56 +1716,37 @@ app.get('*', (req, res) => {
 });
 async function ensureSeoServiceProducts() {
   const tiers = [
-    {
-      key: 'ai-seo-audit-49',
-      name: 'AI SEO Audit',
-      description: 'One-time website SEO review: technical and on-page issue checklist, keyword opportunities, page-title and meta-description recommendations, and prioritized next steps. This is an advisory audit, not a ranking guarantee.',
-      amount: 49,
-      billing: 'one_time',
-      interval: null,
-      deliveryContent: 'Thank you for purchasing the AI SEO Audit. To begin, reply to this email with your website URL, primary products or services, target locations (if relevant), and up to three priority pages. We will review the supplied information and provide an audit with prioritized recommendations. This is a one-time advisory service; implementation is not included unless separately agreed. Search rankings and traffic are not guaranteed.'
-    },
-    {
-      key: 'ai-seo-optimization-99-month',
-      name: 'AI SEO Optimization',
-      description: 'Monthly SEO improvement service: keyword and page mapping, on-page title/meta recommendations, product or service page content improvements, internal-linking suggestions, and a monthly progress summary. No guaranteed rankings or traffic.',
-      amount: 99,
-      billing: 'subscription',
-      interval: 'month',
-      deliveryContent: 'Thank you for subscribing to AI SEO Optimization. To onboard, reply with your website URL, primary products or services, target audience and locations, and the pages you most want to improve. The monthly service includes keyword/page mapping, on-page recommendations, content improvement suggestions, internal-linking recommendations, and a monthly progress summary. Work is performed as an advisory optimization service; website changes require access and approval. Rankings, traffic, and sales are not guaranteed. Your subscription renews monthly until canceled under the applicable billing terms.'
-    },
-    {
-      key: 'ai-seo-premium-199-month',
-      name: 'Premium AI SEO Management',
-      description: 'Expanded monthly SEO management: broader site and competitor review, priority keyword strategy, optimization recommendations across key pages, content roadmap, internal-linking plan, and monthly performance review. Implementation scope is agreed with the customer; no guaranteed rankings or traffic.',
-      amount: 199,
-      billing: 'subscription',
-      interval: 'month',
-      deliveryContent: 'Thank you for subscribing to Premium AI SEO Management. To onboard, reply with your website URL, products or services, target audience and locations, known competitors, analytics/search-console access availability, and your top business goals. The monthly service includes a broader site and competitor review, priority keyword strategy, recommendations across key pages, a content roadmap, internal-linking plan, and monthly performance review. Any direct website edits or publishing require agreed scope, access, and your approval. Rankings, traffic, and sales are not guaranteed. Your subscription renews monthly until canceled under the applicable billing terms.'
-    }
+    { key:'rankpilot-keyword-research-149', name:'RankPilot Starter Keyword Research', description:'One-time keyword discovery and intent research with a focused opportunity list and research summary. No ranking or traffic guarantees.', amount:149, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Starter Keyword Research. We will confirm your website, target audience, service area and priority offerings, then prepare a focused keyword research deliverable. This is a one-time research service; implementation is not included unless separately agreed.' },
+    { key:'rankpilot-growth-strategy-399', name:'RankPilot Growth Keyword Strategy', description:'One-time strategic keyword and page mapping, search-intent grouping, priority recommendations and an actionable content roadmap.', amount:399, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Growth Keyword Strategy. Please provide your website, primary products/services, target audience and locations, and priority competitors. We will prepare keyword clusters, page mapping, intent notes and a prioritized content roadmap. Website changes and publishing are not included without separate approval.' },
+    { key:'rankpilot-professional-strategy-799', name:'RankPilot Professional SEO Strategy', description:'Comprehensive one-time SEO strategy including technical review, competitor research, keyword-to-page mapping, content roadmap and prioritized implementation plan.', amount:799, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Professional SEO Strategy. We will coordinate your website, business goals, target audience, competitors and available analytics/Search Console data to prepare a comprehensive strategy and prioritized implementation plan. Direct website changes, publishing and third-party costs require separate approval.' },
+    { key:'rankpilot-growth-management-499-month', name:'RankPilot Growth Management', description:'Monthly SEO management with ongoing keyword monitoring, on-page recommendations, content planning and monthly performance reporting. No guaranteed rankings, traffic or sales.', amount:499, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to RankPilot Growth Management. We will onboard your website, goals, priority pages and analytics/Search Console data, then deliver monthly SEO monitoring, on-page recommendations, content planning and a performance report. Website edits, publishing and paid third-party work require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' },
+    { key:'rankpilot-premium-management-999-month', name:'RankPilot Premium Management', description:'Expanded monthly SEO management with technical and competitor monitoring, strategic keyword development, content roadmap, optimization priorities and monthly performance review.', amount:999, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to RankPilot Premium Management. We will onboard your website, goals, target markets, competitors and available analytics/Search Console data. The monthly service includes expanded technical and competitor monitoring, strategic keyword development, content roadmap, optimization priorities and a performance review. Website edits, publishing and third-party costs require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' }
   ];
+  const legacyKeys = new Set(['ai-seo-audit-49','ai-seo-optimization-99-month','ai-seo-premium-199-month']);
   const next = structuredClone(state);
   next.products = Array.isArray(next.products) ? next.products : [];
-  let added = 0;
+  let changed = false;
+  for (const product of next.products) {
+    if (legacyKeys.has(product.key) && product.active !== false) { product.active = false; changed = true; }
+  }
   for (const tier of tiers) {
-    if (next.products.some(product => product.key === tier.key)) continue;
-    next.products.unshift({
-      id: crypto.randomUUID(),
-      ...tier,
-      type: 'digital',
-      currency: 'usd',
-      active: true,
-      createdAt: new Date().toISOString()
-    });
-    added++;
+    const existing = next.products.find(product => product.key === tier.key);
+    if (existing) {
+      const fields = {...tier,type:'digital',currency:'usd',active:true};
+      for (const [key,value] of Object.entries(fields)) {
+        if (existing[key] !== value) { existing[key] = value; changed = true; }
+      }
+    } else {
+      next.products.unshift({id:crypto.randomUUID(),...tier,type:'digital',currency:'usd',active:true,createdAt:new Date().toISOString()});
+      changed = true;
+    }
   }
-  if (added) {
-    next.activity.unshift({ message: 'Added ' + added + ' AI SEO service tier(s) to the product catalogue', at: new Date().toISOString() });
+  if (changed) {
+    next.activity.unshift({message:'Updated RankPilot service catalogue to five approved price tiers; legacy offers retired from new checkout',at:new Date().toISOString()});
+    next.activity = next.activity.slice(0,100);
     await saveState(next);
-    console.log('AI SEO service catalogue seeded: ' + added + ' new tier(s).');
-  } else {
-    console.log('AI SEO service catalogue already contains all three tiers.');
-  }
+    console.log('RankPilot five-tier catalogue synchronized.');
+  } else console.log('RankPilot service catalogue already current.');
 }
 initStorage().then(async () => { await ensureSeoServiceProducts(); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });
