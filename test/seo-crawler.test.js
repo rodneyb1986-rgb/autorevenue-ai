@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { analyzeHtml, isPublicAddress } = require('../lib/seo-crawler');
+const { analyzeHtml, isPublicAddress, shouldAnalyzeResponse } = require('../lib/seo-crawler');
 
 test('technical SEO parser identifies missing metadata and semantic issues', () => {
   const html = '<html><head><title>Example Site</title><meta name="description" content="A useful description for a website audit that is long enough to pass."><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="canonical" href="https://example.com/"></head><body><h1>Welcome</h1><img src="/hero.webp"><a href="/about">About</a></body></html>';
@@ -46,4 +46,11 @@ test('technical SEO parser does not flag pages at or above the visible word-coun
   const page = analyzeHtml('<html><body><h1>Page</h1><p>' + text + '</p></body></html>', 'https://example.com/full', 200, {});
   assert.equal(page.wordCount, 201);
   assert.equal(page.issues.some(issue => issue.code === 'thin_content'), false);
+});
+
+test('crawler retains non-HTML error responses so broken URLs are reported', () => {
+  assert.equal(shouldAnalyzeResponse(404, 'text/plain'), true);
+  assert.equal(shouldAnalyzeResponse(503, 'application/json'), true);
+  assert.equal(shouldAnalyzeResponse(200, 'text/plain'), false);
+  assert.equal(shouldAnalyzeResponse(200, 'text/html; charset=utf-8'), true);
 });
