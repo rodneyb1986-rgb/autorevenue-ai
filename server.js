@@ -802,7 +802,7 @@ app.post('/api/generate', requireAuth, limited('generate', 30, 60 * 60 * 1000), 
 
 
 app.post('/api/experiments/build', requireAuth, limited('experiment-build', 5, 60 * 60 * 1000), aiDailyBudget, async (req,res) => {
-  if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) return res.status(503).json({error:'AI is not configured. Check the test service settings.'});
+  if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) return res.status(503).json({error:'AI is not configured. Check the Render service settings.'});
   const opportunityId=String(req.body?.opportunityId||'').slice(0,100);
   const opportunity=(state.opportunities||[]).find(x=>String(x.id)===opportunityId);
   if(!opportunity) return res.status(404).json({error:'Saved opportunity not found. Refresh the workspace and try again.'});
@@ -983,12 +983,12 @@ app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
 });
 function googleOAuthRedirectUri(){
   const base=String(process.env.APP_BASE_URL||'').trim();
-  if(!base)throw new Error('APP_BASE_URL must be set to the test service URL before connecting Google.');
+  if(!base)throw new Error('Set APP_BASE_URL to this deployment's public URL before connecting Google.');
   const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
   return url.origin+'/api/seo/google/callback';
 }
 app.get('/api/seo/google/connect',requireAuth,(req,res)=>{
-  if(!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET)return res.status(503).json({error:'Add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to the test Render service first.'});
+  if(!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET)return res.status(503).json({error:'Add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to this Render service first.'});
   try{
     const stateToken=crypto.randomBytes(32).toString('hex');
     googleOAuthStates.set(stateToken,{sessionHash:crypto.createHash('sha256').update(req.sessionToken).digest('hex'),expiresAt:Date.now()+10*60*1000});
@@ -1180,7 +1180,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
 app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan',4,60*60*1000),aiDailyBudget,async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so the agent has verified site evidence.'});
-  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the test service OpenAI settings.'});
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the Render OpenAI settings.'});
   const host=new URL(audit.target).hostname;
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
@@ -1338,7 +1338,7 @@ app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6
     res.json({ok:true,run,snapshot,safety:{externalMessagesSent:0,paidActions:0,customerDataShared:0,contentPublished:0}});
   } catch(error) {
     console.error('Full automation cycle failed:',error.message);
-    res.status(500).json({error:'Automation cycle failed. Check the test service logs.'});
+    res.status(500).json({error:'Automation cycle failed. Check the Render service logs.'});
   } finally { automationCycleRunning=false; }
 });
 
