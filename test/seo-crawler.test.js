@@ -31,3 +31,19 @@ test('crawler rejects private and reserved IP ranges', () => {
   assert.equal(isPublicAddress('192.168.1.1'), false);
   assert.equal(isPublicAddress('8.8.8.8'), true);
 });
+
+test('technical SEO parser estimates visible word count and flags thin content as a review heuristic', () => {
+  const shortText = Array.from({ length: 144 }, (_, i) => 'word' + i).join(' ');
+  const html = '<html><head><title>Short page</title></head><body><h1>Short page</h1><p>' + shortText + '</p><script>const hidden = "not counted";</script><style>.hidden{display:none}</style></body></html>';
+  const page = analyzeHtml(html, 'https://example.com/short', 200, { 'content-type': 'text/html' });
+  assert.equal(page.wordCount, 146);
+  assert.ok(page.issues.some(issue => issue.code === 'thin_content'));
+  assert.match(page.issues.find(issue => issue.code === 'thin_content').message, /heuristic/);
+});
+
+test('technical SEO parser does not flag pages at or above the visible word-count threshold', () => {
+  const text = Array.from({ length: 200 }, (_, i) => 'content' + i).join(' ');
+  const page = analyzeHtml('<html><body><h1>Page</h1><p>' + text + '</p></body></html>', 'https://example.com/full', 200, {});
+  assert.equal(page.wordCount, 201);
+  assert.equal(page.issues.some(issue => issue.code === 'thin_content'), false);
+});
