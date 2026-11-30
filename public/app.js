@@ -45,7 +45,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -100,6 +100,35 @@ $('#seo-keyword-run').addEventListener('click',async()=>{
  }catch(error){box.textContent=error.message;status.textContent='Research failed.'}
  finally{button.disabled=false}
 });
+
+// Customer intake administration
+async function loadClientIntakes(){
+ try{
+  const data=await api('/api/client-intakes');
+  const invites=(data.invites||[]).map(x=>'<article class="record"><div><strong>Intake link · '+esc(x.contactName)+'</strong><small>'+esc(x.email)+' · Expires '+new Date(x.expiresAt).toLocaleDateString()+'</small></div></article>').join('');
+  const rows=(data.intakes||[]).map(x=>{
+   const p=x.profile||{};
+   const detail=[p.businessType,p.website,p.primaryGoal,p.serviceAreas].filter(Boolean).map(esc).join(' · ');
+   const actions='<button class="mini" data-client-copy="'+esc(x.id)+'">Copy profile summary</button>';
+   return '<article class="record"><div><strong>'+esc(p.businessName||'Business')+'</strong><small>'+esc(p.contactName)+' · '+esc(p.email)+' · Submitted '+new Date(x.submittedAt).toLocaleDateString()+'</small><p>'+detail+'</p><p>Services: '+esc(p.servicesProducts)+'</p><p>Target customers: '+esc(p.targetCustomers||'Not provided')+'</p><p>Competitors: '+esc(p.competitors||'Not provided')+'</p><p>Website platform: '+esc(p.cmsPlatform||'Not provided')+'</p><p>Google Analytics: '+esc(p.analyticsAccess||'Not specified')+' · Search Console: '+esc(p.searchConsoleAccess||'Not specified')+' · CMS: '+esc(p.cmsAccess||'Not specified')+'</p></div><div class="record-actions">'+actions+'</div></article>';
+  }).join('');
+  $('#client-intake-list').innerHTML=(rows||'<div class="empty">No customer submissions yet.</div>')+(invites?'<h4 class="subhead">Open invitations</h4>'+invites:'');
+  $('[data-client-copy]').forEach(b=>b.addEventListener('click',()=>{const x=(data.intakes||[]).find(y=>y.id===b.dataset.clientCopy);if(!x)return;const p=x.profile||{};const summary=Object.entries(p).map(([k,v])=>k+': '+(v||'Not provided')).join('\n');navigator.clipboard?.writeText(summary).then(()=>{b.textContent='Copied';}).catch(()=>{b.textContent='Copy unavailable';});}));
+ }catch(e){$('#client-intake-list').textContent=e.message}
+}
+$('#client-create-invite').addEventListener('click',async()=>{
+ const b=$('#client-create-invite'),status=$('#client-invite-status'),out=$('#client-invite-result');
+ b.disabled=true;status.textContent='Creating secure customer link…';out.innerHTML='';
+ try{
+  const result=await api('/api/client-intake/invites',{method:'POST',body:JSON.stringify({contactName:$('#client-invite-name').value,email:$('#client-invite-email').value})});
+  out.innerHTML='<article class="record"><div><strong>Secure intake link created</strong><p><a href="'+esc(result.url)+'" target="_blank" rel="noopener">'+esc(result.url)+'</a></p><small>Expires '+new Date(result.expiresAt).toLocaleString()+' · One submission only</small></div><button class="mini" id="client-copy-invite" type="button">Copy link</button></article>';
+  $('#client-copy-invite').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(result.url);$('#client-copy-invite').textContent='Copied';}catch{$('#client-copy-invite').textContent='Copy unavailable';}});
+  status.textContent='Send this link to the customer. It is private and expires in 30 days.';
+  $('#client-invite-name').value='';$('#client-invite-email').value='';await loadClientIntakes();
+ }catch(e){status.textContent=e.message}
+ finally{b.disabled=false}
+});
+$('#client-intake-refresh').addEventListener('click',loadClientIntakes);
 function renderPageSpeed(report){
  const scores=Object.entries(report.scores||{}).map(([k,v])=>'<article class="metric"><span>'+esc(k.replace(/-/g,' '))+'</span><strong>'+esc(v==null?'—':v+'/100')+'</strong></article>').join('');
  const metrics=Object.entries(report.labMetrics||{}).map(([k,v])=>'<div class="record"><div><strong>'+esc(k.toUpperCase())+'</strong><small>'+esc(v?.displayValue||'Not available')+'</small></div></div>').join('');
