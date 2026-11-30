@@ -438,7 +438,7 @@ app.post('/api/client-intake/invites', requireAuth, limited('client-intake-invit
   next.clientIntakeInvites = (next.clientIntakeInvites || []).filter(x => Date.parse(x.expiresAt) > Date.now() && !x.submittedAt).slice(-400);
   next.clientIntakeInvites.push({ id: crypto.randomUUID(), tokenHash: sha256(raw), contactName, email, createdAt: new Date().toISOString(), expiresAt, submittedAt: null });
   await saveState(next);
-  const base = String(process.env.APP_BASE_URL || (req.protocol + '://' + req.get('host'))).replace(/\/$/, '');
+  const base = (req.protocol + '://' + req.get('host')).replace(/\/$/, '');
   res.json({ ok: true, url: base + '/client-intake.html?token=' + raw, expiresAt });
 });
 app.get('/api/client-intake/public/:token', limited('client-intake-public-read', 30, 60 * 60 * 1000), (req, res) => {
