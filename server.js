@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
+const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -122,13 +123,30 @@ let pool = null;
 let state = structuredClone(DEFAULT_STATE);
 const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
-const { createDailyBudgetGuard, parseDailyLimit, DAY_MS } = require('./lib/ai-budget');
+const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
   getLimiter: limited,
   getLimit: () => process.env.AI_MAX_REQUESTS_PER_DAY
 });
+const budgetedCompletion = createBudgetedCompletion({
+  getPool: () => pool,
+  getConfig: () => ({
+    dailyLimitUsd: process.env.AI_DAILY_BUDGET_USD,
+    inputUsdPer1M: process.env.OPENAI_INPUT_USD_PER_1M,
+    outputUsdPer1M: process.env.OPENAI_OUTPUT_USD_PER_1M,
+    maxInputChars: process.env.AI_MAX_INPUT_CHARS || 100000,
+    maxOutputTokens: process.env.AI_MAX_OUTPUT_TOKENS || 5000
+  })
+});
+function createBudgetedOpenAI(OpenAI, options) {
+  const client = new OpenAI(options);
+  const rawCreate = client.chat.completions.create.bind(client.chat.completions);
+  const budgetClient = { chat: { completions: { create: rawCreate } } };
+  client.chat.completions.create = (args) => budgetedCompletion(budgetClient, args);
+  return client;
+}
 function sanitizeJson(value, depth = 0) {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'string') return value.slice(0, 10000);
@@ -177,6 +195,7 @@ async function initStorage() {
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
+    await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
     const previousProbe = await pool.query('SELECT startup_id FROM autorevenue_ai_persistence_probe WHERE id = 1');
@@ -735,7 +754,7 @@ app.post('/api/ai/test', requireAuth, limited('ai-test', 3, 10 * 60 * 1000), aiD
   }
   try {
     const OpenAI = require('openai');
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 0 });
+    const client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 0 });
     const completion = await client.chat.completions.create({
       model: process.env.OPENAI_MODEL,
       messages: [{ role: 'user', content: 'Reply with exactly: AutoRevenue AI connection successful.' }],
@@ -763,7 +782,7 @@ app.post('/api/generate', requireAuth, limited('generate', 30, 60 * 60 * 1000), 
   if (!process.env.OPENAI_MODEL) return res.status(503).json({ error: 'Set OPENAI_MODEL to a model available to your API project.' });
   if (typeof prompt !== 'string' || prompt.length > 6000) return res.status(400).json({ error: 'Prompt must be 6,000 characters or fewer.' });
   try {
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are AutoRevenue AI, a practical business strategy and marketing assistant. Create original, lawful, realistic business materials. Do not promise earnings or fabricate market research, prices, audience sizes, affiliate terms, or performance data. Clearly label assumptions and distinguish estimates from verified facts. Prioritize low-cost experiments, customer value, and measurable validation. Never claim that you published, purchased, contacted, or executed anything.';
     const user = 'Task type: ' + String(type).slice(0, 80) + '\nNiche: ' + String(niche).slice(0, 160) + '\nRequest: ' + (prompt || 'Suggest a practical next step.');
     const completion = await client.chat.completions.create({
@@ -788,7 +807,7 @@ app.post('/api/experiments/build', requireAuth, limited('experiment-build', 5, 6
   const opportunity=(state.opportunities||[]).find(x=>String(x.id)===opportunityId);
   if(!opportunity) return res.status(404).json({error:'Saved opportunity not found. Refresh the workspace and try again.'});
   try {
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const system='You are a rigorous small-business experiment designer. Return only valid JSON. Use only supplied opportunity details and clearly label every estimate or hypothesis. Do not invent verified market prices, demand, customer counts, conversion rates, margins, sales or earnings. Never treat a hypothetical price or threshold as actual. Prefer a 7-day, zero-spend validation test. No spam, deceptive claims, unsolicited messages, or sharing personal data. Any paid activity, customer contact, publication, or external action requires owner approval.';
     const prompt='Design a practical experiment for this saved opportunity: '+JSON.stringify({title:opportunity.title,customer:opportunity.customer,problem:opportunity.problem,offer:opportunity.offer,monetization:opportunity.monetization,startupCostLow:opportunity.startupCostLow,startupCostHigh:opportunity.startupCostHigh,validationDays:opportunity.validationDays,validationSteps:opportunity.validationSteps,assumptions:opportunity.assumptions,mainRisk:opportunity.mainRisk,confidence:opportunity.confidence})+'. Return JSON with exactly: {"targetCustomer":"...","problem":"...","offer":"...","pricingHypothesis":"... label as unverified","costModel":{"oneTimeCostEstimateUSD":0,"variableCostPerSaleEstimateUSD":0,"priceHypothesisUSD":0,"breakEvenSalesAtHypothesis":0,"formula":"...","assumptions":["..."]},"sevenDayPlan":[{"day":1,"task":"...","evidenceToCapture":"..."}],"successThreshold":"measurable proposed threshold, explicitly a test assumption","failureOrPivotThreshold":"measurable proposed threshold, explicitly a test assumption","campaign":{"name":"...","channel":"...","goal":"...","draft":"..."},"content":{"title":"...","type":"...","draft":"..."},"risks":["..."],"nextAction":"..."}. Use 7 daily entries. If costs/prices are unknown, use zero/null where needed and explain missing inputs; do not manufacture numeric precision. Keep all copy truthful and label the campaign/content as drafts.';
     const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1800});
@@ -817,7 +836,7 @@ app.post('/api/opportunities/analyze', requireAuth, limited('opportunity-analysi
   const strategy = String(req.body?.strategy || 'Compare all strategies').slice(0, 100);
   if (!niche) return res.status(400).json({ error: 'Enter a niche or industry first.' });
   try {
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are a rigorous small-business opportunity analyst. Return only valid JSON. Do not claim to have performed live market research. Do not fabricate search volumes, competitors, prices, demand, conversion rates, affiliate terms or earnings. Treat every score and cost as a hypothesis or estimate that requires validation. Recommend legal, ethical, low-cost tests. Avoid spam and deceptive marketing.';
     const prompt = 'Analyze the niche: ' + niche + '. Strategy preference: ' + strategy + '. User focus: ' + focus + '. Return JSON exactly shaped as {"opportunities":[{"title":"...","customer":"specific target customer","problem":"painful problem","offer":"proposed offer","monetization":"how it could earn revenue","startupCostLow":0,"startupCostHigh":0,"validationDays":7,"timeToFirstSaleDaysLow":7,"timeToFirstSaleDaysHigh":30,"painScore":1,"customerClarityScore":1,"marginPotentialScore":1,"executionEaseScore":1,"validationEaseScore":1,"competitionRiskScore":1,"confidence":"low|medium|high","confidenceReason":"...","unitEconomicsToVerify":["price or commission","variable costs","fulfillment/time cost"],"assumptions":["..."],"validationSteps":["...","...","..."],"mainRisk":"..."}]}. Provide 3 distinct ideas. Cost fields are USD estimates, scores are 1-5 where 5 is favorable except competitionRiskScore where 5 means high risk. Time-to-first-sale is a planning range, not a promise. Do not invent expected sales, revenue, conversion rates, margins, demand, pricing, affiliate terms or earnings. Never present gross margin or monthly profit as known unless actual inputs are provided. No unsupported facts; put uncertain points in assumptions. Each validation plan must be possible without spending money or contacting people without consent.';
     const completion = await client.chat.completions.create({ model: process.env.OPENAI_MODEL, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], max_completion_tokens: 3000 });
@@ -1003,6 +1022,7 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
       accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
     }
     const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
+    report.keywordOpportunities=buildKeywordOpportunities(report);
     const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
     next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
     await saveState(next);res.json({ok:true,report});
@@ -1027,11 +1047,64 @@ app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*
   try{
     const crawls=await Promise.all(urls.map(url=>crawlWebsite(url)));
     const summarize=audit=>({target:audit.target,pagesCrawled:audit.pagesCrawled,counts:audit.counts,issues:audit.issues.length,commonIssues:[...new Set(audit.issues.map(x=>x.code))].slice(0,12),pageTitles:audit.pages.slice(0,12).map(p=>({url:p.url,title:p.title,h1:p.h1[0]||'',description:p.description}))});
-    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. This does not measure competitor rankings, traffic, backlinks, revenue, or full-site coverage.'};
+    const normalizeTopic=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\\s+/g,' ');
+    const ownTopics=new Set(crawls[0].pages.flatMap(page=>[page.title,...(page.h1||[])].map(normalizeTopic)).filter(Boolean));
+    const contentTopicGaps=[];
+    crawls.slice(1).forEach((audit,index)=>{
+      for(const page of audit.pages){
+        const title=String(page.title||'').trim(),heading=String((page.h1||[])[0]||'').trim();
+        const topic=heading||title,normalized=normalizeTopic(topic);
+        if(!normalized||normalized.length<8||ownTopics.has(normalized))continue;
+        if(contentTopicGaps.some(gap=>gap.normalized===normalized))continue;
+        contentTopicGaps.push({topic,competitor:audit.target,url:page.url,title,heading,signal:'Competitor page title/H1 topic not found in the crawled pages for your site'});
+      }
+    });
+    const targetHost=new URL(crawls[0].target).hostname.toLowerCase();
+    const matchingGsc=(state.seoSearchConsoleReports||[]).find(item=>{
+      try{
+        const property=String(item.siteUrl||'');
+        const host=property.startsWith('sc-domain:')?property.slice(10).toLowerCase():new URL(property).hostname.toLowerCase();
+        return host===targetHost;
+      }catch{return false;}
+    })||null;
+    for(const gap of contentTopicGaps.slice(0,20)){
+      gap.searchConsoleValidation=matchTopicToSearchConsole(gap.topic,matchingGsc);
+    }
+    const report={id:crypto.randomUUID(),createdAt:new Date().toISOString(),yourSite:summarize(crawls[0]),competitors:crawls.slice(1).map(summarize),contentTopicGaps:contentTopicGaps.slice(0,20),searchConsoleValidationAvailable:Boolean(matchingGsc),coverageNote:'Directional comparison of up to 12 same-host HTML pages per site. Content topic gaps are title/H1 coverage signals only, not proof of keyword demand or competitor rankings. This does not measure traffic, backlinks, revenue, or full-site coverage.'};
     const next=structuredClone(state);next.seoCompetitorReports=Array.isArray(next.seoCompetitorReports)?next.seoCompetitorReports:[];
     next.seoCompetitorReports.unshift(report);next.seoCompetitorReports=next.seoCompetitorReports.slice(0,20);
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Competitor comparison failed').slice(0,300)});}
+});
+app.post('/api/seo/competitors/:id/create-tasks',requireAuth,limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
+  const report=(state.seoCompetitorReports||[]).find(x=>x.id===req.params.id);
+  if(!report)return res.status(404).json({error:'Competitor comparison report not found. Run a new comparison first.'});
+  const gaps=Array.isArray(report.contentTopicGaps)?report.contentTopicGaps.slice(0,20):[];
+  if(!gaps.length)return res.status(400).json({error:'This comparison contains no distinct competitor topic gaps to convert.'});
+  const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
+  const existing=new Set(next.agentTasks.map(x=>x.fingerprint).filter(Boolean));
+  const now=new Date().toISOString();let created=0;
+  for(const gap of gaps){
+    const topic=String(gap.topic||gap.heading||gap.title||'').trim().slice(0,180);
+    const sourceUrl=String(gap.url||'').trim().slice(0,2048);
+    const competitor=String(gap.competitor||'').trim().slice(0,255);
+    if(!topic||!sourceUrl)continue;
+    const fingerprint=crypto.createHash('sha256').update(['seo_competitor_content_gap',report.yourSite?.target||'',topic.toLowerCase(),sourceUrl].join('|')).digest('hex');
+    if(existing.has(fingerprint))continue;
+    const validation=gap.searchConsoleValidation||{status:'unvalidated',matchedQueries:[],priorityScore:null,priorityBand:'Unvalidated'};
+    const queryEvidence=(validation.matchedQueries||[]).map(row=>'"'+row.query+'" ('+row.impressions+' impressions, '+row.clicks+' clicks, '+(row.ctr*100).toFixed(2)+'% CTR, avg. position '+row.position+')').join('; ');
+    const demandNote=validation.status==='matched'
+      ?'Search Console validation: '+queryEvidence+'. Source range: '+String(validation.sourceRange||'not specified')+'. Priority score '+validation.priorityScore+'/80 is a transparent heuristic based on observed impressions, position and relative CTR; it is not a forecast.'
+      :'Search Console validation: no sufficiently close query match was found. Demand is UNVALIDATED; no demand score is assigned.';
+    const detail='Observed competitor content topic: "'+topic+'". Competitor: '+competitor+'. Source page: '+sourceUrl+'. Evidence: competitor page title/H1 topic was not found among the pages crawled on '+String(report.yourSite?.target||'your site')+'. '+demandNote+' This remains a crawl-sample coverage signal, not proof of competitor rankings, traffic, backlinks or commercial value. REQUIRED CONTENT-BRIEF DELIVERABLES: (1) inspect the supplied competitor source and classify likely intent as informational, commercial, transactional or navigational; label intent as a hypothesis until independently verified; (2) inspect the target site crawl and identify relevant existing URLs, overlap and cannibalization risk; never invent internal URLs; (3) recommend improve-existing-page versus new-page and explain why; (4) produce a differentiated H1 and 5-8 section outline that answers the inferred intent without copying competitor wording; (5) list internal-link source URLs and suggested anchor text only when those URLs exist in supplied crawl evidence, otherwise mark targets as not established; (6) list factual claims requiring owner/product verification; (7) record baseline GSC query/page metrics if available, or explicitly state the baseline is unavailable; (8) define validation KPIs and a recheck window without promising rankings. Do not edit, create, or publish pages; owner approval is required.';
+    const contentBriefTemplate={topic,competitor,sourceUrl,searchIntent:{value:'To research',status:'hypothesis_only'},recommendedPageDecision:'To research',existingPageCandidates:[],cannibalizationCheck:'Required',proposedH1:'To draft after intent review',outline:[],internalLinkRecommendations:[],factsToVerify:[],baseline:{source:validation.status==='matched'?'Google Search Console':'Unavailable',dateRange:validation.sourceRange||null,matchedQueries:(validation.matchedQueries||[]).map(q=>({query:q.query,impressions:q.impressions,clicks:q.clicks,ctr:q.ctr,averagePosition:q.position})),note:validation.status==='matched'?'Observed query evidence; lexical overlap is not proof of identical intent.':'No sufficiently close Search Console query match; demand remains unvalidated.'},successMetrics:['Relevant Search Console impressions and clicks','CTR for validated query/page pairs','Organic conversions only if analytics conversion tracking is configured'],approvalRequired:true};
+    const taskScore=validation.status==='matched'?validation.priorityScore:0;
+    next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_competitor_content_gap',title:'Research content opportunity: '+topic,detail,contentBriefTemplate,recordId:report.id,action:null,priorityScore:taskScore,priorityBand:validation.status==='matched'?validation.priorityBand:'Unvalidated',requiresApproval:true,confidence:validation.status==='matched'?'observed':'directional',effort:'Research and brief required',status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,sourceUrl,competitor,searchConsoleValidation:validation});
+    existing.add(fingerprint);created++;
+  }
+  next.agentTasks=next.agentTasks.slice(0,500);
+  next.activity.unshift({message:'Created '+created+' approval-required content research tasks from competitor topic gaps for '+String(report.yourSite?.target||'the target site'),at:now});
+  await saveState(next);res.json({ok:true,created,candidates:gaps.length,total:next.agentTasks.length});
 });
 app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.params.id);
@@ -1115,17 +1188,28 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',
     pages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,internalLinkCount:(p.internalLinks||[]).length,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
     crawlFindings:(audit.issues||[]).slice(0,60),
-    searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
+    searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
     pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
   };
   try{
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
     const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
-    const prompt='Create an actionable SEO growth plan from this evidence. Identify technical fixes, Search Console query opportunities, content briefs, internal-link improvements, measurement experiments, and missing evidence. For each action include: category (technical|ctr|content|internal_links|performance|measurement|research), title, rationale, evidence (quote actual supplied values/URLs or say hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (3-5 concrete steps), validation (measurable check), kpi, approvalRequired true. Content briefs must name a supplied query or clearly label topic as a hypothesis; include search intent hypothesis, suggested outline, and internal link targets only from supplied pages. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 12 actions. Do not claim keyword search volume. Evidence follows:\n'+JSON.stringify(evidence);
-    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:3200});
-    let raw=completion.choices?.[0]?.message?.content?.trim()||'';
-    raw=raw.replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'');
-    const plan=JSON.parse(raw);
+    const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
+    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
+    const requestPlan=async(userPrompt,tokenBudget)=>client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:userPrompt}],max_completion_tokens:tokenBudget});
+    let completion=await requestPlan(prompt,6000);
+    let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+    let plan;
+    try{
+      if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response reached its output limit.');
+      plan=JSON.parse(raw);
+    }catch(parseError){
+      const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]}\\nEvidence: '+JSON.stringify(agentEvidence);
+      completion=await requestPlan(retryPrompt,6000);
+      raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+      if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response was truncated twice; reduce the audit sample and retry.');
+      plan=JSON.parse(raw);
+    }
     if(!Array.isArray(plan.actions))throw new Error('The AI response did not contain an actions list.');
     const safeText=(v,max=1200)=>String(v??'').slice(0,max);
     const actions=plan.actions.slice(0,12).map(a=>({
@@ -1184,7 +1268,7 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
   if(!task)return res.status(404).json({error:'Agent task not found.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check OPENAI_API_KEY and OPENAI_MODEL.'});
   try{
-    const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
     const seoTask=/seo|search visibility|indexation|crawl|canonical|structured data|core web vitals/i.test([task.title,task.detail,task.type].join(' '));
     const seoStandard=seoTask?' For SEO work, act as a technical SEO engineer, not only a metadata writer. Audit crawling, rendering, indexation, HTTP status/headers, robots.txt, XML sitemaps, canonicals, redirect chains, crawl traps, URL architecture, internal linking, hreflang, semantic HTML, accurate Schema.org JSON-LD, LCP/INP/CLS, image and script payloads, Search Console/GA4/server-log evidence, controlled experiments, and CI/CD SEO regression checks as relevant. Audit before recommending; cite observed evidence and coverage; distinguish verified facts from hypotheses; never fabricate rankings, traffic, search volume, backlinks, crawl counts, or results. Prioritize by impact, confidence, effort, and page-template coverage. Provide affected URLs/templates, implementation-ready steps, staging validation, rollback considerations, and measurable KPIs. Production edits, publishing, spending, outreach, and external data sharing require explicit owner approval. Follow docs/SEO_AGENT_STANDARD.md as the detailed operating standard.' : '';
     const system='You are AutoRevenue AI, an approval-first operations planner. Return only valid JSON. Build a practical, low-cost internal work plan for the task. Do not invent facts, market research, prices, customer demand, or results. Separate assumptions from known task details. Default to $0 spend and no external contact or publication. Any step involving money, publishing, outreach, sharing data, or purchases must be marked approvalRequired=true and must not be executed.'+seoStandard;
@@ -1276,7 +1360,7 @@ async function prepareHighestPriorityTaskPlan(tasks) {
   );
   if (Number(budget.rows[0]?.hit_count||0)>maxRequests) return { prepared:false, reason:'daily_ai_request_limit_reached' };
 
-  const OpenAI=require('openai'),client=new OpenAI({apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
   const system='You are AutoRevenue AI, an approval-first operations planner. Return only valid JSON. Create a practical, low-cost internal work plan. Do not invent facts, market research, prices, customer demand, or results. Default to $0 spend and no external contact or publication. Any step involving money, publishing, outreach, sharing data, or purchases must be marked approvalRequired=true and must not be executed.';
   const prompt='Prepare a work plan for this highest-priority saved task. Title: '+task.title+'. Details: '+task.detail+'. Type: '+task.type+'. Return JSON with exactly: operation (string; must be review_workspace_evidence), objective (string), assumptions (array of strings), steps (array of 3-6 objects with step, ownerAction, successCheck, approvalRequired boolean), successMetric (string), target (string), budgetCapUsd (number; must be 0), timeboxDays (integer 1-14), risks (array of strings), nextAction (string). First action must be achievable without spending money or contacting anyone.';
   const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1400});
@@ -1389,7 +1473,7 @@ app.post('/api/automation/run', requireAuth, limited('automation', 5, 60 * 60 * 
     const niche = String(req.body?.niche || state.settings.niche || '').slice(0, 160);
     const strategies = Array.isArray(req.body?.strategies) ? req.body.strategies.slice(0, 8) : state.settings.strategies;
     if (!niche.trim()) return res.status(400).json({ error: 'Set a primary niche in Settings before running automation.' });
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY });
     const system = 'You are the planning engine for AutoRevenue AI. Return only valid JSON. Create realistic, lawful, low-cost business experiments. Do not invent market research, prices, audience sizes, affiliate terms, or performance data. Label assumptions and estimates. Do not propose spam, deceptive claims, or unauthorized use of personal data. Never claim to publish, spend, contact customers, or execute external actions.';
     const prompt = 'Build one coordinated starter plan for niche: ' + niche + '. Allowed strategies: ' + strategies.join(', ') + '. Return JSON with exactly these keys: opportunityTitle (string), opportunityDescription (string), validationSteps (array of 3 strings), campaignName (string), campaignChannel (string), campaignGoal (string), campaignDuration (string), campaignPlan (string), contentTitle (string), contentType (string), contentDraft (string), nextStep (string). Include a 7- or 14-day measurable test, low-cost assumptions, and a clear ethical call to action. This is a draft plan only; no external actions.';
     const completion = await client.chat.completions.create({
@@ -1484,7 +1568,7 @@ app.post('/api/optimization/analyze', requireAuth, limited('optimization', 3, 60
       netBalanceActivity: Number(stripeSnapshot.transactions.reduce((n,t)=>n+t.net,0).toFixed(2)),
       payouts: stripeSnapshot.payouts.slice(0, 50)
     };
-    const OpenAI = require('openai'), client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 30000, maxRetries: 0 });
+    const OpenAI = require('openai'), client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 30000, maxRetries: 0 });
     const system = 'You are the revenue optimization analyst for a small business. Return only valid JSON. Analyze only the supplied workspace data. Never invent performance, market demand, conversion rates, revenue, costs, customer counts, or causes. Clearly distinguish observed facts from hypotheses. Campaign-attributed revenue is not necessarily collected cash; do not add it to the ledger. Stripe webhook-generated ledger entries are excluded from manual ledger totals to prevent double-counting; analyze Stripe totals separately. Do not recommend ad spend, purchases, subscriptions, or paid services without explicitly marking them as requiring owner approval. Prioritize low-cost, measurable actions. If data is sparse, say so and recommend what to measure before drawing conclusions.';
     const prompt = 'Analyze this AutoRevenue AI workspace snapshot and return JSON exactly shaped as {"executiveSummary":"...","dataGaps":["..."],"recommendations":[{"priority":"High|Medium|Low","action":"specific action","reason":"evidence from supplied data or clearly labeled hypothesis","metric":"what to measure","effort":"Low|Medium|High","confidence":"High|Medium|Low","requiresApproval":false}]}. Give 3 to 5 ranked recommendations. Include at least one measurement/data-quality action when evidence is limited. Do not suggest that any action has already been taken. Snapshot: ' + JSON.stringify(snapshot);
     const completion = await client.chat.completions.create({
@@ -1560,24 +1644,26 @@ app.post('/api/email/washburn-seo-proposal', requireAuth, limited('proposal-emai
     '4. Expand the crawl to review the remaining discovered URLs and prioritize additional issues.',
     '',
     'SERVICE OPTIONS',
-    '• SEO Growth Audit — $49 one-time: audit review, priority findings and action plan.',
-    '• SEO Optimization — $99/month: keyword and page mapping, on-page recommendations and monthly progress report.',
-    '• Premium SEO Management — $199/month: expanded site and competitor review, keyword strategy, content roadmap and monthly performance review.',
+    '• Starter Keyword Research — $149 one-time: focused keyword discovery, intent review and research summary.',
+    '• Growth Keyword Strategy — $399 one-time: keyword clusters, page mapping and content roadmap.',
+    '• Professional SEO Strategy — $799 one-time: technical review, competitor research and prioritized implementation plan.',
+    '• RankPilot Growth Management — $499/month: keyword monitoring, on-page recommendations and monthly reporting.',
+    '• RankPilot Premium Management — $999/month: expanded technical and competitor monitoring, content roadmap and strategic review.',
     '',
     'RECOMMENDED START',
-    'Begin with the $49 SEO Growth Audit. This provides a prioritized improvement plan before committing to ongoing monthly services.',
+    'Choose the one-time strategy package that matches your needs, or select monthly management for ongoing monitoring and recommendations.',
     '',
     'Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.',
     '',
     'Any website changes, publishing, paid services or ongoing work would require separate approval.',
     '',
-    'Would you be interested in starting with the $49 audit?',
+    'Which RankPilot service would best fit your current SEO priorities?',
     '',
     'Thank you,',
     'AutoRevenue AI'
-  ].join('\\n');
+  ].join('\n');
   const escHtml = value => String(value).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
-  const htmlBody = '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;line-height:1.6;color:#172033"><h2>Washburn Company – SEO Audit &amp; Growth Proposal</h2><p>Hello,</p><p>I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.</p><h3>Initial audit findings</h3><p>The audit crawled 50 pages and identified 96 issue records:</p><ul><li>15 missing meta descriptions</li><li>2 missing H1 headings</li><li>2 duplicate meta descriptions</li><li>1 page with multiple H1 headings</li><li>50 heading-order skips</li><li>15 titles too long</li><li>7 meta descriptions too long</li><li>2 meta descriptions too short</li><li>1 title too short</li></ul><p>The crawl discovered another 380 URLs that were not crawled because it reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.</p><h3>Current search visibility estimates</h3><p>A third-party SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords. These are estimates, not verified Google Analytics or Search Console figures.</p><h3>Recommended improvements</h3><ol><li>Write unique meta descriptions for priority product and category pages.</li><li>Review long page titles and correct missing or multiple H1 headings.</li><li>Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.</li><li>Expand the crawl to review the remaining discovered URLs and prioritize additional issues.</li></ol><h3>Service options</h3><ul><li><strong>SEO Growth Audit — $49 one-time:</strong> audit review, priority findings and action plan.</li><li><strong>SEO Optimization — $99/month:</strong> keyword and page mapping, on-page recommendations and monthly progress report.</li><li><strong>Premium SEO Management — $199/month:</strong> expanded site and competitor review, keyword strategy, content roadmap and monthly performance review.</li></ul><h3>Recommended starting point</h3><p>Begin with the <strong>$49 SEO Growth Audit</strong>. This provides a prioritized improvement plan before committing to ongoing monthly services.</p><p>Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.</p><p>Any website changes, publishing, paid services or ongoing work would require separate approval.</p><p>Would you be interested in starting with the $49 audit?</p><p>Thank you,<br><strong>AutoRevenue AI</strong></p></div>';
+  const htmlBody = '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;line-height:1.6;color:#172033"><h2>Washburn Company – SEO Audit &amp; Growth Proposal</h2><p>Hello,</p><p>I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.</p><h3>Initial audit findings</h3><p>The audit crawled 50 pages and identified 96 issue records:</p><ul><li>15 missing meta descriptions</li><li>2 missing H1 headings</li><li>2 duplicate meta descriptions</li><li>1 page with multiple H1 headings</li><li>50 heading-order skips</li><li>15 titles too long</li><li>7 meta descriptions too long</li><li>2 meta descriptions too short</li><li>1 title too short</li></ul><p>The crawl discovered another 380 URLs that were not crawled because it reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.</p><h3>Current search visibility estimates</h3><p>A third-party SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords. These are estimates, not verified Google Analytics or Search Console figures.</p><h3>Recommended improvements</h3><ol><li>Write unique meta descriptions for priority product and category pages.</li><li>Review long page titles and correct missing or multiple H1 headings.</li><li>Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.</li><li>Expand the crawl to review the remaining discovered URLs and prioritize additional issues.</li></ol><h3>Service options</h3><ul><li><strong>Starter Keyword Research — $149 one-time:</strong> focused keyword discovery and intent review.</li><li><strong>Growth Keyword Strategy — $399 one-time:</strong> keyword clusters, page mapping and content roadmap.</li><li><strong>Professional SEO Strategy — $799 one-time:</strong> technical review, competitor research and prioritized implementation plan.</li><li><strong>RankPilot Growth Management — $499/month:</strong> keyword monitoring, on-page recommendations and monthly reporting.</li><li><strong>RankPilot Premium Management — $999/month:</strong> expanded technical and competitor monitoring, content roadmap and strategic review.</li></ul><h3>Recommended starting point</h3><p>Select the one-time strategy package that matches your needs, or choose monthly management for ongoing monitoring and recommendations.</p><p>Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.</p><p>Any website changes, publishing, paid services or ongoing work would require separate approval.</p><p>If you would like to begin, choose the RankPilot service that best matches your priorities.</p><p>Thank you,<br><strong>AutoRevenue AI</strong></p></div>';
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -1599,6 +1685,56 @@ app.post('/api/email/washburn-seo-proposal', requireAuth, limited('proposal-emai
   }
 });
 
+app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 * 1000), async (req,res) => {
+  try {
+    const offer = String(req.body?.offer || '').trim();
+    const allowed = new Set([
+      'rankpilot-keyword-research-149',
+      'rankpilot-growth-strategy-399',
+      'rankpilot-professional-strategy-799',
+      'rankpilot-growth-management-499-month',
+      'rankpilot-premium-management-999-month'
+    ]);
+    if (!allowed.has(offer)) return res.status(400).json({error:'Choose a valid RankPilot service.'});
+    if (String(req.body?.websiteTrap || '').trim()) return res.status(400).json({error:'Unable to process this request.'});
+    const businessName=String(req.body?.businessName||'').trim().slice(0,120);
+    const contactName=String(req.body?.contactName||'').trim().slice(0,120);
+    const businessWebsite=String(req.body?.businessWebsite||'').trim().slice(0,500);
+    const email=String(req.body?.email||'').trim().slice(0,254);
+    const notes=String(req.body?.notes||'').trim().slice(0,500);
+    if(!businessName||!contactName||!email.includes('@')) return res.status(400).json({error:'Enter your business name, contact name and a valid email.'});
+    let parsedWebsite;
+    try { parsedWebsite=new URL(businessWebsite); } catch { return res.status(400).json({error:'Enter a valid website URL including https://'}); }
+    if(!['http:','https:'].includes(parsedWebsite.protocol)) return res.status(400).json({error:'Website must use http or https.'});
+    const product=(state.products||[]).find(x=>x.key===offer&&x.active);
+    if(!product) return res.status(503).json({error:'This service is temporarily unavailable. Please try again later.'});
+    const baseUrl=new URL(String(process.env.APP_BASE_URL||'').trim());
+    if(!['http:','https:'].includes(baseUrl.protocol)) return res.status(503).json({error:'Checkout is not configured.'});
+    const stripe=getStripeClient();
+    const session=await stripe.checkout.sessions.create({
+      mode:product.billing==='subscription'?'subscription':'payment',
+      line_items:[{price_data:{
+        currency:'usd',
+        product_data:{name:product.name,description:product.description,metadata:{productId:product.id,productKey:product.key}},
+        unit_amount:Math.round(Number(product.amount)*100),
+        ...(product.billing==='subscription'?{recurring:{interval:product.interval||'month'}}:{})
+      },quantity:1}],
+      customer_email:email,
+      success_url:baseUrl.origin+'/seo-services.html?checkout=success&session_id={CHECKOUT_SESSION_ID}',
+      cancel_url:baseUrl.origin+'/seo-services.html?checkout=cancelled',
+      allow_promotion_codes:true,
+      metadata:{
+        productId:product.id,productName:product.name,productType:'digital',billing:product.billing,
+        businessName,contactName,businessWebsite,customerNotes:notes
+      }
+    });
+    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:true});
+  } catch(error) {
+    console.error('Public RankPilot checkout failed:',error.message);
+    res.status(502).json({error:'Secure checkout could not start. Please try again or contact support.'});
+  }
+});
+
 app.get('*', (req, res) => {
   const file = path.join(PUBLIC, 'index.html');
   if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
@@ -1606,56 +1742,37 @@ app.get('*', (req, res) => {
 });
 async function ensureSeoServiceProducts() {
   const tiers = [
-    {
-      key: 'ai-seo-audit-49',
-      name: 'AI SEO Audit',
-      description: 'One-time website SEO review: technical and on-page issue checklist, keyword opportunities, page-title and meta-description recommendations, and prioritized next steps. This is an advisory audit, not a ranking guarantee.',
-      amount: 49,
-      billing: 'one_time',
-      interval: null,
-      deliveryContent: 'Thank you for purchasing the AI SEO Audit. To begin, reply to this email with your website URL, primary products or services, target locations (if relevant), and up to three priority pages. We will review the supplied information and provide an audit with prioritized recommendations. This is a one-time advisory service; implementation is not included unless separately agreed. Search rankings and traffic are not guaranteed.'
-    },
-    {
-      key: 'ai-seo-optimization-99-month',
-      name: 'AI SEO Optimization',
-      description: 'Monthly SEO improvement service: keyword and page mapping, on-page title/meta recommendations, product or service page content improvements, internal-linking suggestions, and a monthly progress summary. No guaranteed rankings or traffic.',
-      amount: 99,
-      billing: 'subscription',
-      interval: 'month',
-      deliveryContent: 'Thank you for subscribing to AI SEO Optimization. To onboard, reply with your website URL, primary products or services, target audience and locations, and the pages you most want to improve. The monthly service includes keyword/page mapping, on-page recommendations, content improvement suggestions, internal-linking recommendations, and a monthly progress summary. Work is performed as an advisory optimization service; website changes require access and approval. Rankings, traffic, and sales are not guaranteed. Your subscription renews monthly until canceled under the applicable billing terms.'
-    },
-    {
-      key: 'ai-seo-premium-199-month',
-      name: 'Premium AI SEO Management',
-      description: 'Expanded monthly SEO management: broader site and competitor review, priority keyword strategy, optimization recommendations across key pages, content roadmap, internal-linking plan, and monthly performance review. Implementation scope is agreed with the customer; no guaranteed rankings or traffic.',
-      amount: 199,
-      billing: 'subscription',
-      interval: 'month',
-      deliveryContent: 'Thank you for subscribing to Premium AI SEO Management. To onboard, reply with your website URL, products or services, target audience and locations, known competitors, analytics/search-console access availability, and your top business goals. The monthly service includes a broader site and competitor review, priority keyword strategy, recommendations across key pages, a content roadmap, internal-linking plan, and monthly performance review. Any direct website edits or publishing require agreed scope, access, and your approval. Rankings, traffic, and sales are not guaranteed. Your subscription renews monthly until canceled under the applicable billing terms.'
-    }
+    { key:'rankpilot-keyword-research-149', name:'RankPilot Starter Keyword Research', description:'One-time keyword discovery and intent research with a focused opportunity list and research summary. No ranking or traffic guarantees.', amount:149, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Starter Keyword Research. We will confirm your website, target audience, service area and priority offerings, then prepare a focused keyword research deliverable. This is a one-time research service; implementation is not included unless separately agreed.' },
+    { key:'rankpilot-growth-strategy-399', name:'RankPilot Growth Keyword Strategy', description:'One-time strategic keyword and page mapping, search-intent grouping, priority recommendations and an actionable content roadmap.', amount:399, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Growth Keyword Strategy. Please provide your website, primary products/services, target audience and locations, and priority competitors. We will prepare keyword clusters, page mapping, intent notes and a prioritized content roadmap. Website changes and publishing are not included without separate approval.' },
+    { key:'rankpilot-professional-strategy-799', name:'RankPilot Professional SEO Strategy', description:'Comprehensive one-time SEO strategy including technical review, competitor research, keyword-to-page mapping, content roadmap and prioritized implementation plan.', amount:799, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing RankPilot Professional SEO Strategy. We will coordinate your website, business goals, target audience, competitors and available analytics/Search Console data to prepare a comprehensive strategy and prioritized implementation plan. Direct website changes, publishing and third-party costs require separate approval.' },
+    { key:'rankpilot-growth-management-499-month', name:'RankPilot Growth Management', description:'Monthly SEO management with ongoing keyword monitoring, on-page recommendations, content planning and monthly performance reporting. No guaranteed rankings, traffic or sales.', amount:499, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to RankPilot Growth Management. We will onboard your website, goals, priority pages and analytics/Search Console data, then deliver monthly SEO monitoring, on-page recommendations, content planning and a performance report. Website edits, publishing and paid third-party work require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' },
+    { key:'rankpilot-premium-management-999-month', name:'RankPilot Premium Management', description:'Expanded monthly SEO management with technical and competitor monitoring, strategic keyword development, content roadmap, optimization priorities and monthly performance review.', amount:999, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to RankPilot Premium Management. We will onboard your website, goals, target markets, competitors and available analytics/Search Console data. The monthly service includes expanded technical and competitor monitoring, strategic keyword development, content roadmap, optimization priorities and a performance review. Website edits, publishing and third-party costs require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' }
   ];
+  const legacyKeys = new Set(['ai-seo-audit-49','ai-seo-optimization-99-month','ai-seo-premium-199-month']);
   const next = structuredClone(state);
   next.products = Array.isArray(next.products) ? next.products : [];
-  let added = 0;
+  let changed = false;
+  for (const product of next.products) {
+    if (legacyKeys.has(product.key) && product.active !== false) { product.active = false; changed = true; }
+  }
   for (const tier of tiers) {
-    if (next.products.some(product => product.key === tier.key)) continue;
-    next.products.unshift({
-      id: crypto.randomUUID(),
-      ...tier,
-      type: 'digital',
-      currency: 'usd',
-      active: true,
-      createdAt: new Date().toISOString()
-    });
-    added++;
+    const existing = next.products.find(product => product.key === tier.key);
+    if (existing) {
+      const fields = {...tier,type:'digital',currency:'usd',active:true};
+      for (const [key,value] of Object.entries(fields)) {
+        if (existing[key] !== value) { existing[key] = value; changed = true; }
+      }
+    } else {
+      next.products.unshift({id:crypto.randomUUID(),...tier,type:'digital',currency:'usd',active:true,createdAt:new Date().toISOString()});
+      changed = true;
+    }
   }
-  if (added) {
-    next.activity.unshift({ message: 'Added ' + added + ' AI SEO service tier(s) to the product catalogue', at: new Date().toISOString() });
+  if (changed) {
+    next.activity.unshift({message:'Updated RankPilot service catalogue to five approved price tiers; legacy offers retired from new checkout',at:new Date().toISOString()});
+    next.activity = next.activity.slice(0,100);
     await saveState(next);
-    console.log('AI SEO service catalogue seeded: ' + added + ' new tier(s).');
-  } else {
-    console.log('AI SEO service catalogue already contains all three tiers.');
-  }
+    console.log('RankPilot five-tier catalogue synchronized.');
+  } else console.log('RankPilot service catalogue already current.');
 }
 initStorage().then(async () => { await ensureSeoServiceProducts(); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });

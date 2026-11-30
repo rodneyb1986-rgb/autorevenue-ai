@@ -45,8 +45,8 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'Technical SEO Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
-$$('.nav').forEach(b=>b.addEventListener('click',()=>view(b.dataset.view)));
+function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'RankPilot SEO Command Center',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+$$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
 async function loadSeoIntegrations(){
@@ -70,8 +70,9 @@ function renderSearchConsole(report){
  const pct=(Number(report.ctr||0)*100).toFixed(2)+'%';
  const metrics=[['Clicks',Math.round(report.clicks||0).toLocaleString()],['Impressions',Math.round(report.impressions||0).toLocaleString()],['CTR',pct],['Average position',report.averagePosition==null?'—':Number(report.averagePosition).toFixed(1)]];
  const rows=(report.queryRows||[]).slice(0,10).map(x=>'<div class="record"><div><strong>'+esc(x.query)+'</strong><small>'+esc(x.clicks)+' clicks · '+esc(x.impressions)+' impressions · position '+esc(Number(x.position).toFixed(1))+'</small></div></div>').join('');
+ const opportunities=(report.keywordOpportunities||[]).slice(0,12).map(x=>'<div class="record"><div><strong>'+esc(x.query)+'</strong><small>'+esc(x.priorityBand||'Unscored')+' priority · score '+esc(x.priorityScore??'—')+'/80 · '+esc(x.opportunityType)+' · '+esc(x.impressions)+' impressions · '+esc(x.clicks)+' clicks · '+(Number(x.ctr||0)*100).toFixed(2)+'% CTR · avg. position '+Number(x.position||0).toFixed(1)+'</small><p>'+esc(x.recommendedAction)+'</p></div></div>').join('');
  const pages=(report.pageRows||[]).slice(0,8).map(x=>'<div class="record"><div><strong>'+esc(x.page)+'</strong><small>'+esc(x.clicks)+' clicks · '+esc(x.impressions)+' impressions</small></div></div>').join('');
- $('#seo-gsc-result').innerHTML='<div class="metrics">'+metrics.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('')+'</div><p class="muted">'+esc(report.siteUrl)+' · '+esc(report.startDate)+' to '+esc(report.endDate)+'</p><h4>Top queries</h4>'+(rows||'<div class="empty">No query rows returned.</div>')+'<h4>Top pages</h4>'+(pages||'<div class="empty">No page rows returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p>';
+ $('#seo-gsc-result').innerHTML='<div class="metrics">'+metrics.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('')+'</div><p class="muted">'+esc(report.siteUrl)+' · '+esc(report.startDate)+' to '+esc(report.endDate)+'</p><h4>Keyword opportunities · observed Search Console data</h4>'+(opportunities||'<div class="empty">No queries outside the top three with impressions were returned. Fetch a longer date range or check again after more data accumulates.</div>')+'<p class="muted footnote">Priority scores are transparent triage heuristics using impressions, position band and relative CTR within the report; they are not ranking, traffic or revenue forecasts. Average position is aggregated across the selected date range and is not a fixed rank.</p><h4>Top queries</h4>'+(rows||'<div class="empty">No query rows returned.</div>')+'<h4>Top pages</h4>'+(pages||'<div class="empty">No page rows returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p>';
 }
 function renderPageSpeed(report){
  const scores=Object.entries(report.scores||{}).map(([k,v])=>'<article class="metric"><span>'+esc(k.replace(/-/g,' '))+'</span><strong>'+esc(v==null?'—':v+'/100')+'</strong></article>').join('');
@@ -80,9 +81,26 @@ function renderPageSpeed(report){
  const opportunities=(report.opportunities||[]).map(x=>'<div class="record"><div><strong>'+esc(x.title)+'</strong><small>'+esc(x.displayValue||x.description||'')+'</small></div></div>').join('');
  $('#seo-pagespeed-result').innerHTML='<div class="metrics">'+scores+'</div><h4>Mobile lab metrics</h4>'+metrics+'<h4>Field Core Web Vitals (Chrome UX Report)</h4>'+(field.available?fieldMetrics:'<p class="muted">'+esc(field.reason||'No field data returned.')+'</p>')+'<p class="muted footnote">'+esc(field.note||'')+'</p><h4>Improvement opportunities</h4>'+(opportunities||'<div class="empty">No Lighthouse opportunities were returned.</div>')+'<p class="muted footnote">'+esc(report.note||'')+'</p><a href="'+esc(report.reportUrl||report.url)+'" target="_blank" rel="noopener">Open tested page</a>';
 }
+let latestCompetitorReport=null;
 function renderCompetitorReport(report){
+ latestCompetitorReport=report;
  const cards=[report.yourSite,...(report.competitors||[])].map((x,i)=>'<div class="record"><div><strong>'+(i===0?'Your site · ':'Competitor · ')+esc(x.target)+'</strong><small>'+esc(x.pagesCrawled)+' pages · '+esc(x.issues)+' findings · High '+esc(x.counts?.High||0)+' · Medium '+esc(x.counts?.Medium||0)+' · Low '+esc(x.counts?.Low||0)+'</small><p>'+esc((x.commonIssues||[]).join(', '))+'</p></div></div>').join('');
- $('#seo-competitor-result').innerHTML=cards+'<p class="muted footnote">'+esc(report.coverageNote||'')+'</p>';
+ const gaps=(report.contentTopicGaps||[]).map(x=>{
+  const validation=x.searchConsoleValidation||{status:'unvalidated',matchedQueries:[],priorityBand:'Unvalidated'};
+  const evidence=(validation.matchedQueries||[]).map(q=>'<li>'+esc(q.query)+' · '+esc(q.impressions)+' impressions · '+esc(q.clicks)+' clicks · '+esc((q.ctr*100).toFixed(2))+'% CTR · avg. position '+esc(Number(q.position).toFixed(1))+'</li>').join('');
+  const demand=validation.status==='matched'
+   ?'<small><b>Search Console evidence · '+esc(validation.priorityBand)+' · '+esc(validation.priorityScore)+'/80</b></small><ul>'+evidence+'</ul><small>'+esc(validation.sourceRange||'')+'</small>'
+   :'<small><b>Search demand: Unvalidated</b> · No sufficiently close query match in the connected Search Console report.</small>';
+  return '<div class="record"><div><strong>'+esc(x.topic)+'</strong><small>Observed on competitor · '+esc(x.competitor)+'</small>'+demand+'<p><a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">View competitor page</a></p></div></div>';
+ }).join('');
+ const button=report.contentTopicGaps?.length?'<div class="button-row"><button id="seo-create-gap-tasks" class="btn primary" type="button">Create approval tasks from topic gaps</button><span id="seo-gap-task-status" class="muted" role="status">Creates research tasks only. Nothing is published.</span></div>':'';
+ $('#seo-competitor-result').innerHTML=cards+'<h4>Potential content topic gaps · title/H1 evidence</h4>'+(gaps||'<div class="empty">No distinct competitor title/H1 topics were found in this crawl sample.</div>')+button+'<p class="muted footnote">'+esc(report.searchConsoleValidationAvailable?'Demand matching uses observed queries from the matching Search Console property. Unmatched topics remain unvalidated. ':'No matching Search Console property was available; all topic demand remains unvalidated. ')+esc(report.coverageNote||'')+'</p>';
+ const create=$('#seo-create-gap-tasks');
+ if(create)create.addEventListener('click',async()=>{
+  const status=$('#seo-gap-task-status');create.disabled=true;status.textContent='Creating approval-required research tasks…';
+  try{const data=await api('/api/seo/competitors/'+encodeURIComponent(report.id)+'/create-tasks',{method:'POST',body:JSON.stringify({})});status.textContent=data.created+' new approval tasks created from '+data.candidates+' topic gaps. Open Agent Tasks to review them.'}
+  catch(error){status.textContent=error.message;create.disabled=false}
+ });
 }
 async function loadSeoReportHistory(){
  try{
@@ -173,11 +191,14 @@ function renderSeoStrategyReport(r){
 function renderSeoAudit(audit){
  latestSeoAudit=audit;$('#seo-create-tasks').disabled=false;$('#seo-build-strategy-report').disabled=false;
  const counts=audit.counts||{};
- $('#seo-audit-summary').innerHTML=[['Pages crawled',audit.pagesCrawled||0],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]].map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
+ const graph=audit.linkGraph||{};
+ const summary=[['Pages crawled',audit.pagesCrawled||0],['Internal links found',graph.internalLinksDiscovered??'—'],['Unique link targets',graph.uniqueInternalTargets??'—'],['Sitemap pages crawled',graph.sitemapPagesCrawled??'—'],['Orphan pages',graph.orphanPages??'—'],['Broken internal links',graph.brokenInternalLinks??'—'],['Uncrawled link targets',graph.uncrawledInternalTargets??'—'],['Fetch errors',graph.fetchErrors??'—'],['High severity',counts.High||0],['Medium severity',counts.Medium||0],['Low severity',counts.Low||0]];
+ $('#seo-audit-summary').innerHTML=summary.map(x=>'<article class="metric"><span>'+esc(x[0])+'</span><strong>'+esc(x[1])+'</strong></article>').join('');
  $('#seo-audit-coverage').textContent=audit.coverageNote||'';
  const order={Critical:0,High:1,Medium:2,Low:3};
  const issues=[...(audit.issues||[])].sort((a,b)=>(order[a.severity]??9)-(order[b.severity]??9));
- $('#seo-audit-findings').innerHTML=issues.length?issues.map(issue=>'<div class="record"><div><strong>'+esc(issue.severity)+' · '+esc(issue.code)+'</strong><p>'+esc(issue.message)+'</p><small>'+esc(issue.url||'')+'</small></div></div>').join(''):'<div class="empty">No issues were detected in the pages that were crawled. This does not prove the whole site is issue-free.</div>';
+ const urlList=(items)=>{const list=Array.isArray(items)?items.filter(Boolean):[];if(!list.length)return '';const shown=list.slice(0,5).map(url=>'<li><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(url)+'</a></li>').join('');return '<ul>'+shown+'</ul>'+(list.length>5?'<small>+'+(list.length-5)+' more URL(s)</small>':'')};
+ $('#seo-audit-findings').innerHTML=issues.length?issues.map(issue=>'<div class="record"><div><strong>'+esc(issue.severity)+' · '+esc(issue.code)+'</strong><p>'+esc(issue.message)+'</p>'+(issue.url?'<small>Target: <a href="'+esc(issue.url)+'" target="_blank" rel="noopener noreferrer">'+esc(issue.url)+'</a></small>':'')+(issue.affectedUrls?.length?'<p><b>Affected pages ('+issue.affectedUrls.length+')</b>'+urlList(issue.affectedUrls)+'</p>':'')+(issue.sourceUrls?.length?'<p><b>Pages linking to this URL ('+issue.sourceUrls.length+')</b>'+urlList(issue.sourceUrls)+'</p>':'')+'</div></div>').join(''):'<div class="empty">No issues were detected in the pages that were crawled. This does not prove the whole site is issue-free.</div>';
  $('#seo-audit-pages').innerHTML=(audit.pages||[]).map(page=>'<div class="record"><div><strong>HTTP '+esc(page.status)+' · '+esc(page.title||'Untitled page')+'</strong><p>'+esc(page.url)+'</p><small>'+esc(page.issues.length)+' page findings · '+esc(page.internalLinks.length)+' internal links · '+esc(page.imageCount)+' images</small></div></div>').join('')||'<div class="empty">No HTML pages were crawled.</div>';
 }
 async function loadSeoAudits(){
@@ -197,6 +218,30 @@ $('#run-seo-audit').addEventListener('click',async()=>{
   status.textContent='Completed · '+data.audit.pagesCrawled+' pages crawled · '+data.audit.issues.length+' findings';
  }catch(error){status.textContent=error.message}
  finally{button.disabled=false}
+});
+$('#run-seo-agent').addEventListener('click',async()=>{
+ const button=$('#run-seo-agent'),auditStatus=$('#seo-audit-status'),planStatus=$('#seo-growth-plan-status'),url=$('#seo-target-url').value.trim();
+ if(!url){auditStatus.textContent='Enter a website URL first.';return}
+ button.disabled=true;
+ auditStatus.textContent='SEO Super Agent: crawling the site and collecting technical evidence…';
+ planStatus.textContent='Waiting for the audit to finish…';
+ try{
+  const auditData=await api('/api/seo/audit',{method:'POST',body:JSON.stringify({url})});
+  renderSeoAudit(auditData.audit);await loadSeoAudits();
+  auditStatus.textContent='Audit complete · '+auditData.audit.pagesCrawled+' pages · '+auditData.audit.issues.length+' findings';
+  planStatus.textContent='SEO Super Agent: prioritizing findings and preparing approval-required work…';
+  const planData=await api('/api/seo/agent/build-growth-plan',{method:'POST',body:JSON.stringify({auditId:auditData.audit.id})});
+  const r=planData.report;
+  const escList=(items)=>'<ul>'+((items||[]).map(x=>'<li>'+esc(x)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
+  $('#seo-growth-plan').innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
+   '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
+   '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
+  planStatus.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No website changes, publishing, outreach or spending occurred.';
+  await loadSeoReportHistory();
+ }catch(error){
+  const message=error.message||'SEO Agent run failed.';
+  planStatus.textContent='Agent stopped: '+message+'. If the audit completed, its findings remain saved for a later planning attempt.';
+ }finally{button.disabled=false}
 });
 $('#seo-audit-history').addEventListener('click',async event=>{
  const button=event.target.closest('[data-seo-audit]');if(!button)return;

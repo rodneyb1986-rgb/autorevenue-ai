@@ -186,3 +186,18 @@ footer{padding:30px 0 14px;color:#8295b1}
 .agent-task small{font-size:9px;text-transform:uppercase;letter-spacing:.8px;color:#75cfe0}
 .agent-safety-note{font-size:10px;color:#92a6bd;margin:12px 2px 0}
 @media(max-width:740px){.agent-top{flex-direction:column;gap:10px}.agent-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.agent-metrics strong{font-size:21px}.agent-controls .btn{flex:1}.agent-controls .muted{width:100%}.agent-focus{padding:12px}}
+
+
+/* RankPilot SEO command-center navigation */
+.seo-workflow{position:sticky;top:75px;z-index:4;display:flex;gap:7px;overflow-x:auto;padding:10px 0 12px;margin:0 0 14px;background:linear-gradient(180deg,#101b2d 82%,transparent);scrollbar-width:thin}
+.seo-tab{flex:0 0 auto;padding:8px 12px;border:1px solid #304763;border-radius:999px;background:#0b1728;color:#b8c9df;text-decoration:none;font-size:11px;font-weight:750;white-space:nowrap}
+.seo-tab:hover,.seo-tab:focus-visible{border-color:#75dcf5;color:#f5fbff;background:#142b40}
+.seo-overview{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(220px,1fr);gap:16px;align-items:center;padding:17px 18px;margin:0 0 16px;border:1px solid #2b4963;border-radius:13px;background:linear-gradient(115deg,#142a40,#111d30)}
+.seo-overview-copy strong{font-size:15px;color:#f3f8ff}
+.seo-overview-copy p{max-width:760px;line-height:1.55;margin-top:5px}
+.seo-principles{display:grid;gap:7px}
+.seo-principles span{font-size:10px;color:#b8d9e9}
+.seo-principles span:before{content:"✓";color:#78e0b0;font-weight:900;margin-right:8px}
+.seo-anchor{scroll-margin-top:145px}
+#seo-technical{scroll-margin-top:145px}
+@media(max-width:740px){.seo-workflow{top:0;margin-inline:-15px;padding:9px 15px 12px;background:#101b2d}.seo-overview{grid-template-columns:1fr;padding:14px}.seo-principles{grid-template-columns:1fr}.seo-anchor,#seo-technical{scroll-margin-top:65px}}
