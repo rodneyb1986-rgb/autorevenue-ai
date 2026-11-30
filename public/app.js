@@ -80,7 +80,7 @@ $('#seo-keyword-run').addEventListener('click',async()=>{
  const seedTerms=$('#seo-keyword-seeds').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,20);
  button.disabled=true;status.textContent='Analyzing Search Console queries, crawl pages and seed topics…';box.textContent='Building evidence-based keyword research…';
  try{
-  const data=await api('/api/seo/keyword-research',{method:'POST',body:JSON.stringify({website,seedTerms})});
+  const data=await api('/api/seo/keyword-research',{method:'POST',body:JSON.stringify({website,seedTerms,locationCode:Number($('#seo-keyword-location')?.value||2840),languageCode:$('#seo-keyword-language')?.value||'en'})});
   const r=data.report,e=r.evidence||{};
   const fmt=n=>Number(n||0).toLocaleString();
   const clusters=(r.clusters||[]).map(c=>'<article class="record"><div><strong>'+esc(c.name)+'</strong><small>'+esc(c.intent)+' intent · '+esc(c.keywords.length)+' observed queries · '+fmt(c.totalImpressions)+' impressions · '+fmt(c.totalClicks)+' clicks · priority '+esc(c.priorityScore||'—')+'</small><p>'+c.keywords.slice(0,6).map(k=>esc(k.query)+' ('+fmt(k.impressions)+' impressions, position '+Number(k.averagePosition||0).toFixed(1)+')').join(' · ')+'</p></div></article>').join('');
