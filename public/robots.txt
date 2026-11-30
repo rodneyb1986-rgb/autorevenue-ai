@@ -1,6 +1,5 @@
 User-agent: *
-Allow: /lead.html
+Allow: /
 Disallow: /api/
-Disallow: /settings
 
 Sitemap: https://autorevenueai.com/sitemap.xml
