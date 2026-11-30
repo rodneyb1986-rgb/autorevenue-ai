@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
+const { buildKeywordOpportunities } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -997,6 +998,7 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
       accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
     }
     const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
+    report.keywordOpportunities=buildKeywordOpportunities(report);
     const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
     next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
     await saveState(next);res.json({ok:true,report});
