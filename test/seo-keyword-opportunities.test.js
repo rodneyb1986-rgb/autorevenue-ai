@@ -65,3 +65,14 @@ test('competitor topic validation uses observed Search Console queries and leave
   assert.equal(unmatched.priorityScore, null);
   assert.equal(unmatched.priorityBand, 'Unvalidated');
 });
+
+
+test('competitor topic validation rejects one-word query matches as insufficient evidence', () => {
+  const report = { queryRows: [
+    { query: 'hvac', clicks: 20, impressions: 900, ctr: 0.022, position: 9 },
+    { query: 'roofing estimate', clicks: 4, impressions: 90, ctr: 0.044, position: 14 }
+  ] };
+  const result = matchTopicToSearchConsole('HVAC SEO services', report);
+  assert.equal(result.status, 'unvalidated');
+  assert.equal(result.priorityScore, null);
+});
