@@ -87,7 +87,7 @@ test('budgeted completion does not call provider if PostgreSQL is unavailable', 
 
 test('budgeted completion refuses a daily reservation when atomic ledger says over budget', async () => {
   const pool = { async query(sql) {
-    if (String(sql).includes('INSERT INTO')) return { rowCount: 1 };
+    if (String(sql).includes('INSERT INTO')) return { rowCount: 1, rows: [{ utc_day: '2026-11-29' }] };
     return { rowCount: 0 };
   } };
   let providerCalled = false;
@@ -96,4 +96,37 @@ test('budgeted completion refuses a daily reservation when atomic ledger says ov
     messages: [{ role: 'user', content: 'hi' }], max_completion_tokens: 20
   }), error => error.code === 'AI_DAILY_BUDGET_EXCEEDED');
   assert.equal(providerCalled, false);
+});
+
+test('budgeted completion reserves, settles actual usage, and releases unused headroom', async () => {
+  const calls = [];
+  const pool = { async query(sql, params) {
+    calls.push({ sql: String(sql), params });
+    if (String(sql).includes('INSERT INTO')) return { rowCount: 1, rows: [{ utc_day: '2026-11-29' }] };
+    return { rowCount: 1, rows: [] };
+  } };
+  const budgeted = createBudgetedCompletion({ getPool: () => pool, getConfig: () => config });
+  const completion = { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } };
+  const client = { chat: { completions: { create: async () => completion } } };
+  const result = await budgeted(client, { messages: [{ role: 'user', content: 'hello' }], max_completion_tokens: 100 });
+  assert.equal(result, completion);
+  assert.equal(calls.length, 3);
+  assert.match(calls[1].sql, /reserved_usd = reserved_usd \+ \$1/);
+  assert.match(calls[2].sql, /spent_usd = spent_usd \+ \$2/);
+  assert.equal(calls[2].params[2], '2026-11-29');
+});
+
+test('provider failures release the original daily reservation', async () => {
+  const calls = [];
+  const pool = { async query(sql, params) {
+    calls.push({ sql: String(sql), params });
+    if (String(sql).includes('INSERT INTO')) return { rowCount: 1, rows: [{ utc_day: '2026-11-29' }] };
+    return { rowCount: 1, rows: [] };
+  } };
+  const budgeted = createBudgetedCompletion({ getPool: () => pool, getConfig: () => config });
+  const client = { chat: { completions: { create: async () => { throw new Error('provider unavailable'); } } } };
+  await assert.rejects(() => budgeted(client, { messages: [{ role: 'user', content: 'hello' }], max_completion_tokens: 100 }), /provider unavailable/);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].params[1], 0);
+  assert.equal(calls[2].params[2], '2026-11-29');
 });
