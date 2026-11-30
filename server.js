@@ -344,7 +344,8 @@ async function customerSession(req, res, next) {
   next();
 }
 app.get('/', (req,res) => res.sendFile(path.join(PUBLIC,'marketing.html')));
-app.get('/admin', (req,res) => res.sendFile(path.join(PUBLIC,'index.html')));
+app.get('/admin', (req,res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.sendFile(path.join(PUBLIC,'index.html')); });
+app.get('/lead.html', (req,res) => res.status(404).type('text/plain').send('Not found'));
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
   const email = normalizeCustomerEmail(req.body?.email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
