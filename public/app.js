@@ -255,7 +255,14 @@ $('#seo-build-growth-plan').addEventListener('click',async()=>{
   box.innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
    '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
    '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
-  status.textContent=r.createdTasks+' approval-required tasks created. Review them below before authorizing any work.';
+  if(r.generationMode==='rules_based_budget_fallback'){
+   const reused=Array.isArray(r.existingTasks)?r.existingTasks:[];
+   const dismissed=reused.filter(t=>t.status==='Dismissed').length;
+   const visible=reused.length-dismissed;
+   status.textContent=r.createdTasks+' new approval-required tasks created; '+visible+' existing tasks reused'+(dismissed?'; '+dismissed+' previously dismissed tasks left dismissed':'')+'. Review the queue below.';
+  }else{
+   status.textContent=r.createdTasks+' new approval-required tasks created; existing duplicates were not added again. Review the queue below.';
+  }
   await refreshSeoApprovalQueue();
   await loadSeoReportHistory();
  }catch(error){status.textContent=error.message}
