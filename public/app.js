@@ -216,6 +216,32 @@ $('#seo-build-strategy-report').addEventListener('click',async()=>{
  finally{button.disabled=false}
 });
 
+async function refreshSeoApprovalQueue(){
+ const box=$('#seo-approval-queue');if(!box)return;
+ try{
+  const data=await api('/api/agent/tasks');
+  const tasks=(data.tasks||[]).filter(t=>String(t.type||'').startsWith('seo_')&&t.status!=='Dismissed');
+  if(!tasks.length){box.innerHTML='<div class="empty">No SEO approval tasks yet. Build a growth plan to generate evidence-based recommendations.</div>';return;}
+  box.innerHTML=tasks.slice(0,20).map(t=>'<article class="record"><div><strong>'+esc(t.title)+'</strong><p>'+esc(t.detail)+'</p><small>'+esc(t.priorityBand)+' priority · '+esc(t.confidence||'Unrated')+' confidence · '+esc(t.status)+'</small>'+
+   (t.plan?'<div class="agent-task-plan"><b>Work plan · '+esc(t.plan.timeboxDays)+' days · Budget cap '+money(t.plan.budgetCapUsd)+'</b><p>'+esc(t.plan.objective)+'</p><p>'+esc(t.plan.steps.map(x=>x.step+' — '+x.ownerAction).join(' · '))+'</p></div>':'')+
+   '<div class="button-row">'+(t.status!=='Approved'?'<button class="mini" data-seo-task-plan="'+esc(t.id)+'">'+(t.plan?'Rebuild work plan':'Build work plan')+'</button>':'')+
+   (t.plan&&t.status!=='Approved'?'<button class="mini primary" data-seo-task-approve="'+esc(t.id)+'">Approve this task</button>':'')+
+   (t.status==='Approved'?'<span class="tag">APPROVED · PLAN ONLY</span>':'')+
+   (t.status!=='Dismissed'?'<button class="mini secondary" data-seo-task-dismiss="'+esc(t.id)+'">Reject / dismiss</button>':'')+
+   '</div><small class="muted">Approval authorizes the internal plan only. Publishing, spending, outreach, and website changes still require separate approval.</small></div></article>').join('');
+ }catch(error){box.innerHTML='<div class="empty">Could not load approval queue: '+esc(error.message)+'</div>';}
+}
+$('#seo-approval-queue').addEventListener('click',async e=>{
+ const plan=e.target.closest('[data-seo-task-plan]'),approve=e.target.closest('[data-seo-task-approve]'),dismiss=e.target.closest('[data-seo-task-dismiss]');
+ const button=plan||approve||dismiss;if(!button)return;button.disabled=true;
+ try{
+  if(plan){await api('/api/agent/tasks/'+encodeURIComponent(plan.dataset.seoTaskPlan)+'/plan',{method:'POST',body:JSON.stringify({})});}
+  if(approve){await api('/api/agent/tasks/'+encodeURIComponent(approve.dataset.seoTaskApprove),{method:'PATCH',body:JSON.stringify({status:'Approved',note:'Approved from SEO Super Agent approval queue.'})});}
+  if(dismiss){if(!confirm('Reject and dismiss this SEO recommendation?')){button.disabled=false;return;}await api('/api/agent/tasks/'+encodeURIComponent(dismiss.dataset.seoTaskDismiss),{method:'PATCH',body:JSON.stringify({status:'Dismissed',note:'Rejected from SEO Super Agent approval queue.'})});}
+  await refreshSeoApprovalQueue();
+  if(typeof refreshPersistentAgentTasks==='function')await refreshPersistentAgentTasks();
+ }catch(error){alert(error.message);button.disabled=false;}
+});
 $('#seo-build-growth-plan').addEventListener('click',async()=>{
  const button=$('#seo-build-growth-plan'),status=$('#seo-growth-plan-status'),box=$('#seo-growth-plan');
  if(!latestSeoAudit?.id){status.textContent='Run a technical audit first.';return}
@@ -227,7 +253,8 @@ $('#seo-build-growth-plan').addEventListener('click',async()=>{
   box.innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
    '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
    '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
-  status.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No site changes were made.';
+  status.textContent=r.createdTasks+' approval-required tasks created. Review them below before authorizing any work.';
+  await refreshSeoApprovalQueue();
   await loadSeoReportHistory();
  }catch(error){status.textContent=error.message}
  finally{button.disabled=false}
