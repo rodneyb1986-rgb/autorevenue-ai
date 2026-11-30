@@ -200,6 +200,7 @@ async function initStorage() {
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_projects_customer_idx ON autorevenue_ai_seo_projects(customer_id, created_at DESC)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, report_type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_reports_customer_idx ON autorevenue_ai_seo_reports(customer_id, created_at DESC)");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_monitoring (project_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, enabled boolean NOT NULL DEFAULT false, frequency_days integer NOT NULL DEFAULT 7 CHECK (frequency_days IN (7,30)), next_run_at timestamptz, last_run_at timestamptz, last_error text, updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
@@ -425,6 +426,32 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'technical_audit',audit]);
     res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
   } catch(error) { console.error('Customer SEO audit failed:',error.message); res.status(400).json({error:'The audit could not be completed. Check the website URL and retry.'}); }
+});
+app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req,res) => {
+  try {
+    if (!requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const result=await pool.query('SELECT enabled,frequency_days,next_run_at,last_run_at,last_error FROM autorevenue_ai_seo_monitoring WHERE project_id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,schedule:result.rows[0]||{enabled:false,frequency_days:7,next_run_at:null,last_run_at:null,last_error:null}});
+  } catch(error) { console.error('SEO monitoring read failed:',error.message); res.status(503).json({error:'Monitoring settings are temporarily unavailable.'}); }
+});
+app.put('/api/customer/seo/projects/:id/monitoring', customerSession, limited('customer-seo-monitoring',10,60*60*1000), async (req,res) => {
+  const enabled=req.body?.enabled===true, frequencyDays=Number(req.body?.frequencyDays)===30?30:7;
+  try {
+    if (!requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const result=await pool.query(`INSERT INTO autorevenue_ai_seo_monitoring (project_id,customer_id,enabled,frequency_days,next_run_at,last_error,updated_at)
+      VALUES ($1,$2,$3,$4,CASE WHEN $3 THEN now() ELSE NULL END,NULL,now())
+      ON CONFLICT (project_id) DO UPDATE SET enabled=EXCLUDED.enabled,frequency_days=EXCLUDED.frequency_days,
+      next_run_at=CASE WHEN EXCLUDED.enabled THEN CASE WHEN autorevenue_ai_seo_monitoring.enabled AND autorevenue_ai_seo_monitoring.frequency_days=EXCLUDED.frequency_days AND autorevenue_ai_seo_monitoring.next_run_at>now() THEN autorevenue_ai_seo_monitoring.next_run_at ELSE now() END ELSE NULL END,
+      last_error=NULL,updated_at=now()
+      RETURNING enabled,frequency_days,next_run_at,last_run_at,last_error`,[req.params.id,tenant.id,enabled,frequencyDays]);
+    res.json({ok:true,schedule:result.rows[0]});
+  } catch(error) { console.error('SEO monitoring update failed:',error.message); res.status(503).json({error:'Could not update monitoring settings.'}); }
 });
 app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
   try {
@@ -1637,9 +1664,41 @@ async function runScheduledAgentCycle(trigger='interval') {
     return {ok:false,error:error.message};
   } finally { scheduledAgentCycleRunning=false; }
 }
+let seoMonitoringCycleRunning=false;
+async function runDueSeoMonitoring() {
+  if(!pool||!storageReady||seoMonitoringCycleRunning) return {skipped:true};
+  seoMonitoringCycleRunning=true;
+  let processed=0;
+  try {
+    const due=await pool.query(`SELECT m.project_id,m.customer_id,m.frequency_days,p.website
+      FROM autorevenue_ai_seo_monitoring m
+      JOIN autorevenue_ai_seo_projects p ON p.id=m.project_id AND p.customer_id=m.customer_id
+      WHERE m.enabled=true AND m.next_run_at<=now()
+      ORDER BY m.next_run_at ASC LIMIT 5`);
+    for(const item of due.rows) {
+      const customer=await pool.query('SELECT email FROM autorevenue_ai_seo_customers WHERE id=$1',[item.customer_id]);
+      const email=customer.rows[0]?.email||'';
+      if(!email||!requireSeoEntitlement(email)) {
+        await pool.query('UPDATE autorevenue_ai_seo_monitoring SET enabled=false,next_run_at=NULL,last_error=$2,updated_at=now() WHERE project_id=$1',[item.project_id,'Paused: active SEO subscription required.']);
+        continue;
+      }
+      try {
+        const audit=await crawlWebsite(item.website);
+        await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4)',[item.customer_id,item.project_id,'scheduled_technical_audit',audit]);
+        await pool.query('UPDATE autorevenue_ai_seo_monitoring SET last_run_at=now(),next_run_at=now()+($2 * interval \'1 day\'),last_error=NULL,updated_at=now() WHERE project_id=$1',[item.project_id,item.frequency_days]);
+        processed++;
+      } catch(error) {
+        await pool.query('UPDATE autorevenue_ai_seo_monitoring SET last_error=$2,next_run_at=now()+interval \'6 hours\',updated_at=now() WHERE project_id=$1',[item.project_id,String(error.message||'Audit failed').slice(0,300)]);
+        console.error('Scheduled customer SEO audit failed:',item.project_id,error.message);
+      }
+    }
+    return {processed};
+  } finally {seoMonitoringCycleRunning=false;}
+}
 function startAgentScheduler() {
   runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
-  const timer=setInterval(()=>runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message)),15*60*1000);
+  runDueSeoMonitoring().catch(error=>console.error('SEO monitoring startup error:',error.message));
+  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runDueSeoMonitoring().catch(error=>console.error('SEO monitoring interval error:',error.message));},15*60*1000);
   if (typeof timer.unref==='function') timer.unref();
 }
 
