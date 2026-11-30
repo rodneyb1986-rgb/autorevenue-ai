@@ -10,6 +10,7 @@ const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
 const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provider');
+const { discoverAutocompleteIdeas } = require('./lib/seo-free-discovery');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -1043,6 +1044,7 @@ app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',
       external=await keywordIdeas({keywords:providerSeeds,locationCode:req.body?.locationCode||2840,languageCode:req.body?.languageCode||'en'});
       external.enabled=Boolean(external.configured);
     }
+    const freeDiscovery=await discoverAutocompleteIdeas({keywords:providerSeeds,locationCode:req.body?.locationCode||2840,languageCode:req.body?.languageCode||'en'});
     const existing=new Set(base.measuredKeywords.map(x=>x.query.toLowerCase()));
     const externalKeywords=(external.keywords||[]).filter(x=>!existing.has(x.query.toLowerCase())).slice(0,150).map(x=>({
       ...x,intent:require('./lib/seo-keyword-research').intentFor(x.query),
@@ -1060,6 +1062,7 @@ app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',
         providerCostUsd:Number(external.costUsd)||0
       },
       externalKeywords,
+      freeDiscovery,
       limitations:[...base.limitations,
         'Third-party search volume and CPC are estimates for the selected country/language and may differ from actual demand.',
         'Paid competition is an advertising metric, not organic keyword difficulty.',
