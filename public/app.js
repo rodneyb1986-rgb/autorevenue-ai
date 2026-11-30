@@ -199,6 +199,30 @@ $('#run-seo-audit').addEventListener('click',async()=>{
  }catch(error){status.textContent=error.message}
  finally{button.disabled=false}
 });
+$('#run-seo-agent').addEventListener('click',async()=>{
+ const button=$('#run-seo-agent'),auditStatus=$('#seo-audit-status'),planStatus=$('#seo-growth-plan-status'),url=$('#seo-target-url').value.trim();
+ if(!url){auditStatus.textContent='Enter a website URL first.';return}
+ button.disabled=true;
+ auditStatus.textContent='SEO Super Agent: crawling the site and collecting technical evidence…';
+ planStatus.textContent='Waiting for the audit to finish…';
+ try{
+  const auditData=await api('/api/seo/audit',{method:'POST',body:JSON.stringify({url})});
+  renderSeoAudit(auditData.audit);await loadSeoAudits();
+  auditStatus.textContent='Audit complete · '+auditData.audit.pagesCrawled+' pages · '+auditData.audit.issues.length+' findings';
+  planStatus.textContent='SEO Super Agent: prioritizing findings and preparing approval-required work…';
+  const planData=await api('/api/seo/agent/build-growth-plan',{method:'POST',body:JSON.stringify({auditId:auditData.audit.id})});
+  const r=planData.report;
+  const escList=(items)=>'<ul>'+((items||[]).map(x=>'<li>'+esc(x)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
+  $('#seo-growth-plan').innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
+   '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
+   '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
+  planStatus.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No website changes, publishing, outreach or spending occurred.';
+  await loadSeoReportHistory();
+ }catch(error){
+  const message=error.message||'SEO Agent run failed.';
+  planStatus.textContent='Agent stopped: '+message+'. If the audit completed, its findings remain saved for a later planning attempt.';
+ }finally{button.disabled=false}
+});
 $('#seo-audit-history').addEventListener('click',async event=>{
  const button=event.target.closest('[data-seo-audit]');if(!button)return;
  try{const data=await api('/api/seo/audits');const audit=(data.audits||[]).find(item=>item.id===button.dataset.seoAudit);if(audit)renderSeoAudit(audit)}catch(error){$('#seo-audit-status').textContent=error.message}
