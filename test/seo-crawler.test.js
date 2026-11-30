@@ -73,6 +73,19 @@ test('technical SEO parser reads nested JSON-LD graph entities without false err
   assert.equal(page.issues.some(issue => issue.code === 'structured_data_review'), false);
 });
 
+test('crawler reports duplicate meta descriptions with every affected page', () => {
+  const { findDuplicateMetaDescriptions } = require('../lib/seo-crawler');
+  const findings = findDuplicateMetaDescriptions([
+    { url: 'https://example.com/', description: 'A shared description for this website.' },
+    { url: 'https://example.com/about', description: '  A SHARED description for this website.  ' },
+    { url: 'https://example.com/contact', description: 'A distinct description for this page.' },
+    { url: 'https://example.com/empty', description: '' }
+  ]);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, 'duplicate_meta_description');
+  assert.deepEqual(findings[0].affectedUrls, ['https://example.com/', 'https://example.com/about']);
+});
+
 test('broken internal link diagnostics identify HTTP errors and the linking pages', () => {
   const { findBrokenInternalLinks } = require('../lib/seo-crawler');
   const findings = findBrokenInternalLinks([
