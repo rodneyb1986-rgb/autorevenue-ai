@@ -78,7 +78,7 @@ $('#seo-keyword-run').addEventListener('click',async()=>{
  const button=$('#seo-keyword-run'),status=$('#seo-keyword-status'),box=$('#seo-keyword-results');
  const website=$('#seo-keyword-website').value.trim()||$('#seo-target-url').value.trim();
  const seedTerms=$('#seo-keyword-seeds').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,20);
- button.disabled=true;status.textContent='Analyzing Search Console queries, crawl pages and seed topics…';box.textContent='Building evidence-based keyword research…';
+ button.disabled=true;status.textContent='Discovering free autocomplete ideas and analyzing Search Console queries, crawl pages and seed topics…';box.textContent='Building evidence-based keyword research…';
  try{
   const data=await api('/api/seo/keyword-research',{method:'POST',body:JSON.stringify({website,seedTerms,locationCode:Number($('#seo-keyword-location')?.value||2840),languageCode:$('#seo-keyword-language')?.value||'en'})});
   const r=data.report,e=r.evidence||{};
@@ -1216,13 +1216,14 @@ if (washburnSendButton) washburnSendButton.addEventListener('click', async () =>
 });+Number(e.providerCostUsd||0).toFixed(4)
     :e.providerConfigured
       ?'DataForSEO credentials detected, but paid requests are disabled. No provider charge was made.'
-      :'External keyword metrics are not connected. Configure DataForSEO credentials on the test service and explicitly enable paid requests to unlock volume, CPC and paid-competition estimates.';
+      :'Paid keyword estimates are optional and not required. Free autocomplete ideas and first-party Search Console data are available without a paid provider.';
   box.innerHTML='<div class="metrics"><article class="metric"><span>Observed queries</span><strong>'+fmt(e.queryCount)+'</strong></article><article class="metric"><span>Crawled pages</span><strong>'+fmt(e.crawledPages)+'</strong></article><article class="metric"><span>Keyword clusters</span><strong>'+fmt((r.clusters||[]).length)+'</strong></article><article class="metric"><span>Seed topics</span><strong>'+fmt((r.seedSuggestions||[]).length)+'</strong></article><article class="metric"><span>External ideas</span><strong>'+fmt(e.externalKeywordCount)+'</strong></article></div>'+
    '<p class="muted">'+esc(r.website||'Seed research only')+(e.searchConsoleRange?' · Search Console '+esc(e.searchConsoleRange.startDate)+' to '+esc(e.searchConsoleRange.endDate):' · No matching Search Console report')+'</p>'+
    '<article class="record"><div><strong>External keyword data · '+(e.providerEnabled?'Connected':'Not enabled')+'</strong><p>'+esc(providerMessage)+'</p><small>Third-party volume and CPC are estimates; paid competition is not organic keyword difficulty.</small></div></article>'+
    '<h4>Keyword clusters · first-party Search Console</h4>'+(clusters||'<div class="empty">No observed Search Console keyword clusters yet.</div>')+
    '<h4>Measured keyword opportunities · first-party Search Console</h4>'+(keywords||'<div class="empty">No measured query rows available for this property and date range.</div>')+
-   '<h4>Discovered keyword ideas · third-party database</h4>'+(external||'<div class="empty">No external keyword estimates returned. Configure and enable a provider, or continue with clearly labeled seed research.</div>')+
+   '<h4>Free keyword discovery · Google autocomplete</h4>'+((r.freeDiscovery||[]).length?(r.freeDiscovery||[]).map(k=>'<article class="record"><div><strong>'+esc(k.query)+'</strong><small>Google autocomplete suggestion · '+esc(k.seed)+'</small><p>Discovery idea only · search volume, CPC and ranking difficulty not supplied.</p></div></article>').join(''):'<div class="empty">No autocomplete suggestions returned for these topics. Try broader seed terms.</div>')+
+   '<h4>Optional paid keyword estimates</h4>'+(external||'<div class="empty">No paid estimates returned. Free discovery and Search Console research work without a paid provider.</div>')+
    '<h4>Unvalidated seed topics</h4>'+(seeds||'<p class="muted">No seed topics supplied.</p>')+
    '<h4>Evidence limits</h4><ul>'+limitations+'</ul><p class="muted footnote">'+esc(e.metricsNote||'Seed topics are research prompts, not measured demand.')+'</p>';
   status.textContent='Research complete · first-party metrics, third-party estimates and unvalidated seeds are separated.';
