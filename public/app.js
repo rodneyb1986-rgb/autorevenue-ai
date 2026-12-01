@@ -49,6 +49,7 @@ function view(name){if(name==='seo'){loadSeoAudits();loadSavedSeoGrowthPlan();re
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
+function seoSearchConsoleHost(value){try{const raw=String(value||'').trim();const url=raw.startsWith('sc-domain:')?'https://'+raw.slice(10):raw;return new URL(url).hostname.toLowerCase().replace(/^www\\./,'')}catch{return ''}}
 async function loadSeoIntegrations(){
  try{
   const data=await api('/api/seo/integrations/status');
@@ -58,6 +59,15 @@ async function loadSeoIntegrations(){
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
   $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
   if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
+  if(g.oauthConnected){
+   try{
+    const saved=await api('/api/seo/reports');
+    const host=seoSearchConsoleHost(g.siteUrl||$('#seo-gsc-property').value);
+    const latest=(saved.searchConsole||[]).filter(report=>host&&seoSearchConsoleHost(report.siteUrl)===host).sort((a,b)=>String(b.endDate||'').localeCompare(String(a.endDate||''))||String(b.startDate||'').localeCompare(String(a.startDate||'')))[0];
+    if(latest)renderSearchConsole(latest);
+    else $('#seo-gsc-result').innerHTML='<div class="empty">Google is connected. No saved Search Console report exists for this property yet. Select the property and fetch a report.</div>';
+   }catch(error){$('#seo-gsc-result').innerHTML='<div class="empty">Google is connected, but saved reports could not be loaded: '+esc(error.message)+'</div>'}
+  }else $('#seo-gsc-result').innerHTML='<div class="empty">Connect Google Search Console, then fetch a report to view clicks, impressions, CTR and query/page data.</div>';
  }catch(error){$('#seo-gsc-connection').textContent=error.message}
 }
 $('#seo-google-connect').addEventListener('click',async()=>{
