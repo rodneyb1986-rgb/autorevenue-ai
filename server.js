@@ -1566,9 +1566,10 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
 app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute',10,60*60*1000),async(req,res)=>{
   const current=(state.agentTasks||[]).find(x=>x.id===req.params.id);
   if(!current)return res.status(404).json({error:'Agent task not found.'});
-  if(current.status!=='Approved'||!current.ownerApprovedAt)return res.status(409).json({error:'Approve this task plan before running its analysis.'});
+  const requestedIndexUpgrade=req.body?.upgradeToVerifiedBaseline===true;
+  if((current.status!=='Approved'&&!(requestedIndexUpgrade&&current.ownerApprovedAt))||!current.ownerApprovedAt)return res.status(409).json({error:'Approve this task plan before running its analysis.'});
   if(current.plan?.operation!=='review_workspace_evidence')return res.status(409).json({error:'This task has no supported safe execution operation.'});
-  const canUpgradeIndexBaseline=Boolean(req.body?.upgradeToVerifiedBaseline===true&&current.ownerApprovedAt&&current.executionResult?.evidence?.operation==='read_only_seo_evidence_review'&&/index|search console|measurement baseline/i.test(String(current.title||'')+' '+String(current.detail||'')));
+  const canUpgradeIndexBaseline=Boolean(req.body?.upgradeToVerifiedBaseline===true&&current.ownerApprovedAt&&current.executionResult?.evidence?.operation==='read_only_seo_evidence_review'&&/index|indexed|indexing|search console|measurement baseline|unknown to google|url inspection|coverage/i.test(String(current.title||'')+' '+String(current.detail||'')));
   if(current.executionResult?.completedAt&&!canUpgradeIndexBaseline)return res.status(409).json({error:'This approved analysis has already run. Review its saved result.'});
   try{
     const seo=String(current.type||'').startsWith('seo_');
@@ -1577,7 +1578,7 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
       const audit=(state.seoAudits||[]).find(a=>a.id===current.recordId);
       if(!audit)return res.status(409).json({error:'The source SEO audit is no longer available. Re-run the audit and create a fresh task.'});
       const matching=(audit.issues||[]).filter(issue=>current.detail.includes(issue.url)||current.title.toLowerCase().includes(String(issue.code||'').replaceAll('_',' ')));
-      const isIndexBaseline=/index|search console|measurement baseline/i.test(String(current.title||'')+' '+String(current.detail||''));
+      const isIndexBaseline=/index|indexed|indexing|search console|measurement baseline|unknown to google|url inspection|coverage/i.test(String(current.title||'')+' '+String(current.detail||''));
       if(isIndexBaseline){
         const host=new URL(audit.target).hostname.toLowerCase();
         const savedProperty=(state.seoSearchConsoleReports||[]).find(report=>{try{const p=String(report.siteUrl||'');return (p.startsWith('sc-domain:')?p.slice(10).toLowerCase():new URL(p).hostname.toLowerCase())===host;}catch{return false;}});
