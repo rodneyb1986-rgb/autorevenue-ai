@@ -1385,6 +1385,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
 app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
   const requestStartedAt=Date.now();
   const requestTrace=crypto.randomUUID();
+  let requestStage='initializing';
   console.info('[seo-growth-plan] request received', { requestTrace, hasAuditId:Boolean(req.body?.auditId), modelConfigured:Boolean(process.env.OPENAI_MODEL), apiKeyConfigured:Boolean(process.env.OPENAI_API_KEY), budgetConfigured:Boolean(process.env.AI_DAILY_BUDGET_USD && process.env.OPENAI_INPUT_USD_PER_1M && process.env.OPENAI_OUTPUT_USD_PER_1M) });
   res.setHeader('X-AutoRevenue-Trace', requestTrace);
   res.on('finish',()=>console.info('[seo-growth-plan] response finished',{requestTrace,statusCode:res.statusCode,durationMs:Date.now()-requestStartedAt}));
@@ -1402,15 +1403,22 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
   };
   try{
-    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+    requestStage='creating_openai_client';
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:30000,maxRetries:0});
     const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
     const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
     const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
     const configuredOutputLimit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);
     if(!Number.isSafeInteger(configuredOutputLimit)||configuredOutputLimit<1)throw new Error('AI_MAX_OUTPUT_TOKENS must be a positive whole number.');
     const planOutputTokenLimit=Math.min(6000,configuredOutputLimit);
-    const requestPlan=async(userPrompt,tokenBudget)=>client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:userPrompt}],max_completion_tokens:tokenBudget});
-    let completion=await requestPlan(prompt,planOutputTokenLimit);
+    const requestPlan=async(userPrompt,tokenBudget,attempt)=>{
+      requestStage='openai_request_'+attempt;
+      console.info('[seo-growth-plan] stage',{requestTrace,stage:requestStage,at:new Date().toISOString()});
+      const result=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:userPrompt}],max_completion_tokens:tokenBudget});
+      console.info('[seo-growth-plan] stage complete',{requestTrace,stage:requestStage,durationMs:Date.now()-requestStartedAt,finishReason:result.choices?.[0]?.finish_reason||null,usage:result.usage?{promptTokens:result.usage.prompt_tokens||0,completionTokens:result.usage.completion_tokens||0}:null});
+      return result;
+    };
+    let completion=await requestPlan(prompt,planOutputTokenLimit,'primary');
     let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
     let plan;
     try{
@@ -1418,7 +1426,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
       plan=JSON.parse(raw);
     }catch(parseError){
       const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]}\\nEvidence: '+JSON.stringify(agentEvidence);
-      completion=await requestPlan(retryPrompt,planOutputTokenLimit);
+      completion=await requestPlan(retryPrompt,planOutputTokenLimit,'json-retry');
       raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
       if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response was truncated twice; reduce the audit sample and retry.');
       plan=JSON.parse(raw);
@@ -1435,6 +1443,8 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
       expectedImpact:safeText(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,5).map(x=>safeText(x,500)):[],
       validation:safeText(a.validation),kpi:safeText(a.kpi),approvalRequired:true
     })).filter(a=>a.title&&a.steps.length);
+    requestStage='persisting_growth_plan';
+    console.info('[seo-growth-plan] stage',{requestTrace,stage:requestStage,actions:actions.length});
     const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
     const existing=new Set(next.agentTasks.map(t=>t.fingerprint).filter(Boolean));const now=new Date().toISOString();let created=0;
     for(const a of actions){
@@ -1451,9 +1461,11 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];
     next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
     next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
-    await saveState(next);res.json({ok:true,report});
+    await saveState(next);
+    console.info('[seo-growth-plan] stage complete',{requestTrace,stage:'persisting_growth_plan',durationMs:Date.now()-requestStartedAt,createdTasks:created});
+    res.json({ok:true,report});
   }catch(error){
-    console.error('[seo-growth-plan] provider or planning failure',{requestTrace,code:error.code||null,name:error.name||'Error',message:String(error.message||'Unknown error').slice(0,500),durationMs:Date.now()-requestStartedAt});
+    console.error('[seo-growth-plan] provider or planning failure',{requestTrace,stage:requestStage,code:error.code||null,name:error.name||'Error',message:String(error.message||'Unknown error').slice(0,500),durationMs:Date.now()-requestStartedAt});
     if(/Daily AI dollar budget reached/i.test(String(error.message||''))){
       const findings=Array.isArray(audit.issues)?audit.issues:[];
       const grouped=new Map();
