@@ -11,6 +11,7 @@ const { googleAccessToken, searchConsoleReport, inspectUrlIndexing, pageSpeedRep
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
 const { buildIndexingDiagnostics } = require('./lib/seo-indexing-diagnostics');
+const { buildSeoDeploymentContext } = require('./lib/seo-deployment-context');
 const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provider');
 const { discoverAutocompleteIdeas } = require('./lib/seo-free-discovery');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
@@ -18,6 +19,7 @@ const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
+function safeReadServerSource() { try { return fs.readFileSync(__filename, 'utf8'); } catch { return ''; } }
 const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
 const attempts = new Map();
@@ -1369,6 +1371,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)|| (state.seoAudits||[]).find(x=>x.target===target);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first.'});
   const host=new URL(audit.target).hostname;
+  const deploymentContext=buildSeoDeploymentContext({audit,publicDir:PUBLIC,serverSource:safeReadServerSource(),env:process.env});
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>String(x.siteUrl||'').includes(host))||(state.seoSearchConsoleReports||[])[0]||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const issues=[...(audit.issues||[])];
@@ -1396,7 +1399,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const evidence={
-    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',
+    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',deploymentContext,
     pages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,internalLinkCount:(p.internalLinks||[]).length,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
     crawlFindings:(audit.issues||[]).slice(0,60),
     searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
@@ -1406,8 +1409,8 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     requestStage='creating_openai_client';
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:120000,maxRetries:0});
     const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
-    const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
-    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
+    const agentEvidence={...evidence,deploymentContext,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
+    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. DEPLOYMENT-AWARE RULE: inspect deploymentContext before proposing work. If environment is test_or_staging, treat source-level changes as staged only, never as proof that production has changed. Compare each stagedValue with auditedValue and liveEvidenceMatches. If a fix is already present in this test deployment but is not confirmed on the audited public site, do not recommend implementing the same code again; recommend validating the staged behavior and planning a controlled release instead. If targetMatchesConfiguredSite is false, do not assume local source files belong to the audited target. Never recommend removing authentication or exposing private routes. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
     const configuredOutputLimit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);
     if(!Number.isSafeInteger(configuredOutputLimit)||configuredOutputLimit<1)throw new Error('AI_MAX_OUTPUT_TOKENS must be a positive whole number.');
     const planOutputTokenLimit=Math.min(6000,configuredOutputLimit);
@@ -1441,7 +1444,8 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
       confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',
       effort:['S','M','L'].includes(a.effort)?a.effort:'M',
       expectedImpact:safeText(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,5).map(x=>safeText(x,500)):[],
-      validation:safeText(a.validation),kpi:safeText(a.kpi),approvalRequired:true
+      validation:safeText(a.validation),kpi:safeText(a.kpi),approvalRequired:true,
+      implementationStatus:(()=>{const t=[a.title,a.rationale,a.evidence].join(' ').toLowerCase();const c=deploymentContext.stagedChecks.find(x=>(x.id==='seo_service_canonical'&&/canonical|preferred url/.test(t))||(x.id==='customer_portal_noindex'&&/customer portal|noindex/.test(t))||(x.id==='admin_noindex_header'&&/admin|workspace|private route|noindex/.test(t))||(x.id==='legacy_lead_route'&&/lead\\.html|legacy lead/.test(t)));if(!c||!c.stagedInThisDeployment)return 'not_detected_in_test_source';return c.liveEvidenceMatches?'present_in_audited_site':'present_in_test_source_not_verified_live';})()
     })).filter(a=>a.title&&a.steps.length);
     requestStage='persisting_growth_plan';
     console.info('[seo-growth-plan] stage',{requestTrace,stage:requestStage,actions:actions.length});
@@ -1457,7 +1461,11 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
       existing.add(fingerprint);created++;
     }
     next.agentTasks=next.agentTasks.slice(0,500);
-    const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executiveSummary:safeText(plan.executiveSummary),dataGaps:Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,15).map(x=>safeText(x,500)):[],actions,createdTasks:created,evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)}};
+    const reportDataGaps=Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,15).map(x=>safeText(x,500)):[];
+    if(deploymentContext.deployment.isNonProduction)reportDataGaps.unshift('Deployment context: generated by '+deploymentContext.deployment.service+' on branch '+deploymentContext.deployment.branch+'. Changes detected in this test source are staged only; verify them on the public site before treating them as complete.');
+    const stagedOnly=deploymentContext.stagedChecks.filter(check=>check.stagedInThisDeployment&&!check.liveEvidenceMatches);
+    if(stagedOnly.length)reportDataGaps.push('Staged fixes not confirmed on audited site: '+stagedOnly.map(check=>check.path+' ('+check.id+')').join(', ')+'. Prefer staging validation and controlled release over repeating the same implementation.');
+    const report={id:crypto.randomUUID(),createdAt:now,target:audit.target,executedFrom:deploymentContext.deployment,executiveSummary:safeText(plan.executiveSummary),dataGaps:reportDataGaps,actions,createdTasks:created,evidenceScope:{pagesSampled:audit.pagesCrawled||0,crawlDate:audit.startedAt||null,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed),deploymentContext}};
     next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];
     next.seoStrategyReports.unshift({...report,kind:'seo_super_agent_growth_plan'});next.seoStrategyReports=next.seoStrategyReports.slice(0,20);
     next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
