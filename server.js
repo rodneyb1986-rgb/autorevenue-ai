@@ -1396,6 +1396,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so the agent has verified site evidence.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the test service OpenAI settings.'});
   const host=new URL(audit.target).hostname;
+  const deploymentContext=buildSeoDeploymentContext({audit,publicDir:PUBLIC,serverSource:safeReadServerSource(),env:process.env});
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const evidence={
