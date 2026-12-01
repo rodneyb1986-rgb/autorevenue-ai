@@ -45,7 +45,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -304,6 +304,18 @@ function renderSeoAudit(audit){
  const urlList=(items)=>{const list=Array.isArray(items)?items.filter(Boolean):[];if(!list.length)return '';const shown=list.slice(0,5).map(url=>'<li><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(url)+'</a></li>').join('');return '<ul>'+shown+'</ul>'+(list.length>5?'<small>+'+(list.length-5)+' more URL(s)</small>':'')};
  $('#seo-audit-findings').innerHTML=issues.length?issues.map(issue=>'<div class="record"><div><strong>'+esc(issue.severity)+' · '+esc(issue.code)+'</strong><p>'+esc(issue.message)+'</p>'+(issue.url?'<small>Target: <a href="'+esc(issue.url)+'" target="_blank" rel="noopener noreferrer">'+esc(issue.url)+'</a></small>':'')+(issue.affectedUrls?.length?'<p><b>Affected pages ('+issue.affectedUrls.length+')</b>'+urlList(issue.affectedUrls)+'</p>':'')+(issue.sourceUrls?.length?'<p><b>Pages linking to this URL ('+issue.sourceUrls.length+')</b>'+urlList(issue.sourceUrls)+'</p>':'')+'</div></div>').join(''):'<div class="empty">No issues were detected in the pages that were crawled. This does not prove the whole site is issue-free.</div>';
  $('#seo-audit-pages').innerHTML=(audit.pages||[]).map(page=>'<div class="record"><div><strong>HTTP '+esc(page.status)+' · '+esc(page.title||'Untitled page')+'</strong><p>'+esc(page.url)+'</p><small>'+esc(page.issues.length)+' page findings · '+esc(page.internalLinks.length)+' internal links · '+esc(page.imageCount)+' images</small></div></div>').join('')||'<div class="empty">No HTML pages were crawled.</div>';
+}
+async function loadSavedSeoGrowthPlan(){
+ const status=$('#seo-growth-plan-status'),box=$('#seo-growth-plan');if(!status||!box)return;
+ try{
+  const data=await api('/api/seo/growth-plan'),r=data.report;
+  if(!r){if(!box.innerHTML.trim())status.textContent='No saved growth plan found yet. Run an audit and generate one.';return;}
+  const escList=items=>'<ul>'+((items||[]).map(x=>'<li>'+esc(x)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
+  box.innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope?.pagesSampled??'—')+' pages sampled · Search Console: '+(r.evidenceScope?.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope?.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
+   '<article class="record"><div><strong>Prioritized action plan · '+(r.actions||[]).length+' actions</strong>'+(r.actions||[]).map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc((a.affectedUrls||[]).join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
+   '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
+  status.textContent='Saved growth plan restored · '+(r.actions||[]).length+' recommendations. Existing approval tasks loaded below.';
+ }catch(error){status.textContent='Could not load saved growth plan: '+error.message;}
 }
 async function loadSeoAudits(){
  try{
