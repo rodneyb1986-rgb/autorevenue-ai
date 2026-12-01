@@ -568,7 +568,8 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     if(!found.rowCount) return res.status(404).json({error:'Growth Plan not found.'});
     const payload=found.rows[0].payload||{};
     const actions=Array.isArray(payload.actions)?payload.actions:[];
-    const action=actions.find(item=>item.actionId===req.params.actionId);
+    let action=actions.find(item=>item.actionId===req.params.actionId);
+    if(!action&&/^legacy-\\d+$/.test(req.params.actionId)){const legacyIndex=Number(req.params.actionId.slice(7));if(Number.isInteger(legacyIndex)&&legacyIndex>=0&&legacyIndex<actions.length){action=actions[legacyIndex];action.actionId=crypto.randomUUID();}}
     if(!action) return res.status(404).json({error:'Growth Plan action not found.'});
     if(action.status==='approved') return res.json({ok:true,alreadyApproved:true,action});
     const now=new Date().toISOString();
