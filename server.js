@@ -487,6 +487,45 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
   } catch(error) { console.error('Customer SEO audit failed:',error.message); res.status(400).json({error:'The audit could not be completed. Check the website URL and retry.'}); }
 });
+
+app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited('customer-seo-growth-plan',3,60*60*1000), aiDailyBudget, async (req,res) => {
+  const trace=crypto.randomUUID();res.setHeader('X-AutoRevenue-Trace',trace);
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement)return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if(!['growth','super_agent'].includes(entitlement.tier.id))return res.status(403).json({error:'Growth Plans are included with SEO Growth and SEO Super Agent. Upgrade to unlock this feature.'});
+    if(!pool)return res.status(503).json({error:'Growth Plan generation requires persistent storage.'});
+    if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured on this service.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,name,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount)return res.status(404).json({error:'SEO project not found.'});
+    const project=owned.rows[0];
+    const latest=await pool.query("SELECT id,payload,created_at FROM autorevenue_ai_seo_reports WHERE project_id=$1 AND customer_id=$2 AND report_type='technical_audit' ORDER BY created_at DESC LIMIT 1",[project.id,tenant.id]);
+    if(!latest.rowCount)return res.status(409).json({error:'Run a technical audit before building a Growth Plan.'});
+    const auditRow=latest.rows[0];
+    const existing=await pool.query("SELECT id,payload,created_at FROM autorevenue_ai_seo_reports WHERE project_id=$1 AND customer_id=$2 AND report_type='growth_plan' AND payload->>'sourceAuditId'=$3 ORDER BY created_at DESC LIMIT 1",[project.id,tenant.id,auditRow.id]);
+    if(existing.rowCount)return res.json({ok:true,existing:true,report:{id:existing.rows[0].id,createdAt:existing.rows[0].created_at,...existing.rows[0].payload}});
+    const audit=auditRow.payload||{};
+    const evidence={website:project.website,projectName:project.name,auditDate:auditRow.created_at,pagesCrawled:Number(audit.pagesCrawled||0),coverageNote:String(audit.coverageNote||'Limited crawl sample'),
+      pages:(Array.isArray(audit.pages)?audit.pages:[]).slice(0,15).map(p=>({url:String(p.url||''),status:p.status??null,title:String(p.title||''),description:String(p.description||p.metaDescription||''),h1:Array.isArray(p.h1)?p.h1.slice(0,5):p.h1?[String(p.h1)]:[],canonical:String(p.canonical||''),robots:String(p.robots||''),issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,12).map(x=>({severity:x.severity,code:x.code,message:String(x.message||'')}))})),
+      findings:(Array.isArray(audit.issues)?audit.issues:[]).slice(0,50).map(x=>({severity:x.severity,code:x.code,message:String(x.message||''),url:x.url||null}))};
+    const system='You are a senior SEO strategist. Use only supplied technical audit evidence. Do not invent rankings, search volume, traffic, backlinks, conversions, competitors or business facts. Separate observations, hypotheses and data gaps. Prioritize practical ethical improvements. Every action is advisory and requires customer approval. Return valid JSON only.';
+    const prompt='Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. Audit evidence:\n'+JSON.stringify(evidence);
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+    const limit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);if(!Number.isSafeInteger(limit)||limit<1)throw new Error('Invalid AI output token limit.');
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:Math.min(4500,limit)});
+    await recordAIUsage(completion,'Customer SEO Growth Plan');
+    if(completion.choices?.[0]?.finish_reason==='length')throw new Error('Growth Plan response was truncated.');
+    const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+    const plan=JSON.parse(raw);if(typeof plan.executiveSummary!=='string'||!Array.isArray(plan.actions))throw new Error('AI response did not match Growth Plan format.');
+    const allowed=new Set(evidence.pages.map(p=>p.url)),safe=(v,n=1200)=>String(v??'').slice(0,n);
+    const actions=plan.actions.slice(0,8).map(a=>({category:['technical','content','internal_links','performance','measurement','research'].includes(a.category)?a.category:'research',title:safe(a.title,180),rationale:safe(a.rationale),evidence:safe(a.evidence),affectedUrls:Array.isArray(a.affectedUrls)?a.affectedUrls.filter(u=>allowed.has(u)).slice(0,8):[],priority:['Critical','High','Medium','Low'].includes(a.priority)?a.priority:'Medium',confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',effort:['S','M','L'].includes(a.effort)?a.effort:'M',expectedImpact:safe(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,4).map(x=>safe(x,500)):[],validation:safe(a.validation),kpi:safe(a.kpi),approvalRequired:true,status:'Needs approval'})).filter(a=>a.title&&a.steps.length);
+    const report={sourceAuditId:auditRow.id,website:project.website,projectName:project.name,executiveSummary:safe(plan.executiveSummary,2000),dataGaps:Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,12).map(x=>safe(x,500)):[],actions,approvalRequired:true,generatedAt:new Date().toISOString()};
+    const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,project.id,'growth_plan',report]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,...report}});
+  }catch(error){console.error('Customer SEO Growth Plan failed:',{trace,message:error.message});res.status(/budget|limit/i.test(error.message)?429:400).json({error:'The Growth Plan could not be generated. Check the latest audit and try again.'});}
+});
+
 app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req,res) => {
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
