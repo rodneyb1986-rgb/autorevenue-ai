@@ -1505,7 +1505,13 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
   }
 });
 
-app.get('/api/seo/growth-plan',requireAuth,(req,res)=>{\n  const report=(state.seoStrategyReports||[]).find(item=>item.kind==='seo_super_agent_growth_plan')||null;\n  res.setHeader('Cache-Control','no-store');\n  res.json({ok:true,report});\n});\n\napp.get('/api/seo/audits',requireAuth,(req,res)=>{
+app.get('/api/seo/growth-plan',requireAuth,(req,res)=>{
+  const report=(state.seoStrategyReports||[]).find(item=>item.kind==='seo_super_agent_growth_plan')||null;
+  res.setHeader('Cache-Control','no-store');
+  res.json({ok:true,report});
+});
+
+app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
 app.post('/api/seo/audit',requireAuth,limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
