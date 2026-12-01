@@ -272,7 +272,13 @@ $('#seo-build-growth-plan').addEventListener('click',async()=>{
   }
   await refreshSeoApprovalQueue();
   await loadSeoReportHistory();
- }catch(error){status.textContent=error.message}
+ }catch(error){
+  const message=String(error?.message||'Unknown error');
+  status.textContent=message==='Failed to fetch'
+   ?'The browser could not reach the test server. Check that the test site is online, then retry. If it happens again, send the time of the attempt so the server trace can be checked.'
+   :message;
+  console.error('SEO Super Agent growth plan request failed:',error);
+ }
  finally{button.disabled=false}
 });
 
