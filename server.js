@@ -1383,6 +1383,11 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
 });
 
 app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
+  const requestStartedAt=Date.now();
+  const requestTrace=crypto.randomUUID();
+  console.info('[seo-growth-plan] request received', { requestTrace, hasAuditId:Boolean(req.body?.auditId), modelConfigured:Boolean(process.env.OPENAI_MODEL), apiKeyConfigured:Boolean(process.env.OPENAI_API_KEY), budgetConfigured:Boolean(process.env.AI_DAILY_BUDGET_USD && process.env.OPENAI_INPUT_USD_PER_1M && process.env.OPENAI_OUTPUT_USD_PER_1M) });
+  res.setHeader('X-AutoRevenue-Trace', requestTrace);
+  res.on('finish',()=>console.info('[seo-growth-plan] response finished',{requestTrace,statusCode:res.statusCode,durationMs:Date.now()-requestStartedAt}));
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so the agent has verified site evidence.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check the test service OpenAI settings.'});
@@ -1448,7 +1453,7 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
     next.activity.unshift({message:'SEO Super Agent prepared '+actions.length+' evidence-based actions and '+created+' new approval tasks for '+audit.target,at:now});
     await saveState(next);res.json({ok:true,report});
   }catch(error){
-    console.error('SEO Super Agent growth plan failed:',error.message);
+    console.error('[seo-growth-plan] provider or planning failure',{requestTrace,code:error.code||null,name:error.name||'Error',message:String(error.message||'Unknown error').slice(0,500),durationMs:Date.now()-requestStartedAt});
     if(/Daily AI dollar budget reached/i.test(String(error.message||''))){
       const findings=Array.isArray(audit.issues)?audit.issues:[];
       const grouped=new Map();
