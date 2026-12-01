@@ -15,6 +15,7 @@ const { buildSeoDeploymentContext } = require('./lib/seo-deployment-context');
 const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provider');
 const { discoverAutocompleteIdeas } = require('./lib/seo-free-discovery');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
+const { getSeoTier } = require('./lib/seo-tiers');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -83,7 +84,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         const subId = typeof session.subscription === 'string' ? session.subscription : session.subscription.id;
         if (!next.subscriptions.some(x => x.stripeSubscriptionId === subId)) next.subscriptions.unshift({
           stripeSubscriptionId: subId, customerId: order.customerId, customerEmail: order.customerEmail,
-          status: 'active', productName: order.productName, createdAt: now
+          status: 'active', productName: order.productName, productKey: session.metadata?.productKey || '', seoTier: session.metadata?.seoTier || '', createdAt: now
         });
       }
     } else if (event.type.startsWith('customer.subscription.')) {
@@ -94,6 +95,8 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         customerEmail: sub.metadata?.customerEmail || record?.customerEmail || '',
         productName: sub.metadata?.productName || record?.productName || '',
         productId: sub.metadata?.productId || record?.productId || '',
+        productKey: sub.metadata?.productKey || record?.productKey || '',
+        seoTier: sub.metadata?.seoTier || record?.seoTier || '',
         status: sub.status, currentPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000).toISOString() : null,
         cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end), updatedAt: now };
       if (record) Object.assign(record, updated); else next.subscriptions.unshift(updated);
@@ -379,13 +382,20 @@ app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1
   res.json({token,expiresIn:30*24*60*60});
 });
 
-async function requireSeoEntitlement(email) {
-  const active = (state.subscriptions || []).some(x =>
-    normalizeCustomerEmail(x.customerEmail) === email &&
+function getCustomerSeoSubscription(email) {
+  return (state.subscriptions || []).filter(x =>
+    normalizeCustomerEmail(x.customerEmail) === normalizeCustomerEmail(email) &&
     ['active','trialing'].includes(String(x.status || '').toLowerCase()) &&
     /seo/i.test(String(x.productName || ''))
-  );
-  return active;
+  ).sort((a,b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
+}
+function getCustomerSeoEntitlement(email) {
+  const subscription = getCustomerSeoSubscription(email);
+  const tier = subscription ? getSeoTier(subscription) : null;
+  return subscription && tier ? { subscription, tier } : null;
+}
+async function requireSeoEntitlement(email) {
+  return Boolean(getCustomerSeoEntitlement(email));
 }
 async function customerSeoTenant(email) {
   if (!pool) throw new Error('Customer SEO workspace requires PostgreSQL storage.');
@@ -408,7 +418,8 @@ app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to use SEO projects.'});
     const tenant = await customerSeoTenant(req.customerEmail);
     const result = await pool.query('SELECT p.id,p.name,p.website,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_seo_reports r WHERE r.project_id=p.id AND r.customer_id=p.customer_id) AS report_count FROM autorevenue_ai_seo_projects p WHERE p.customer_id=$1 ORDER BY p.created_at DESC',[tenant.id]);
-    res.set('Cache-Control','no-store').json({ok:true,projects:result.rows});
+    const entitlement = getCustomerSeoEntitlement(req.customerEmail);
+    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.tier.name,limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays}},projects:result.rows});
   } catch(error) { console.error('Customer SEO projects failed:',error.message); res.status(503).json({error:'Customer SEO workspace is temporarily unavailable.'}); }
 });
 app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
@@ -417,6 +428,9 @@ app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-pr
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to create projects.'});
     const tenant=await customerSeoTenant(req.customerEmail);
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    const existing=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND website=$2',[tenant.id,new URL(website).origin]);
+    if(!existing.rowCount){const count=await pool.query('SELECT count(*)::int AS total FROM autorevenue_ai_seo_projects WHERE customer_id=$1',[tenant.id]);if(count.rows[0].total>=entitlement.tier.maxProjects)return res.status(403).json({error:'Your '+entitlement.tier.name+' plan allows up to '+entitlement.tier.maxProjects+' website projects. Upgrade to add another project.'});}
     const result=await pool.query('INSERT INTO autorevenue_ai_seo_projects (customer_id,name,website) VALUES ($1,$2,$3) ON CONFLICT (customer_id,website) DO UPDATE SET name=EXCLUDED.name RETURNING id,name,website,created_at',[tenant.id,name,new URL(website).origin]);
     res.status(201).json({ok:true,project:result.rows[0]});
   } catch(error) { console.error('Customer SEO project create failed:',error.message); res.status(503).json({error:'Could not save this project right now.'}); }
@@ -427,6 +441,9 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query('SELECT id,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
     if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    const usage=await pool.query("SELECT count(*)::int AS total FROM autorevenue_ai_seo_reports WHERE customer_id=$1 AND report_type='technical_audit' AND created_at >= date_trunc('month',now())",[tenant.id]);
+    if(usage.rows[0].total>=entitlement.tier.auditsPerMonth)return res.status(403).json({error:'Your '+entitlement.tier.name+' plan includes '+entitlement.tier.auditsPerMonth+' technical audits per month. Your limit will reset next month.'});
     const audit=await crawlWebsite(owned.rows[0].website);
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'technical_audit',audit]);
     res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
@@ -434,7 +451,9 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
 });
 app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req,res) => {
   try {
-    if (!requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if (!entitlement) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if (!entitlement.tier.monitoring) return res.status(403).json({error:'Website monitoring is not included in SEO Intelligence. Upgrade to SEO Growth or SEO Super Agent.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
     if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
@@ -443,9 +462,12 @@ app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req
   } catch(error) { console.error('SEO monitoring read failed:',error.message); res.status(503).json({error:'Monitoring settings are temporarily unavailable.'}); }
 });
 app.put('/api/customer/seo/projects/:id/monitoring', customerSession, limited('customer-seo-monitoring',10,60*60*1000), async (req,res) => {
-  const enabled=req.body?.enabled===true, frequencyDays=Number(req.body?.frequencyDays)===30?30:7;
+  const enabled=req.body?.enabled===true;
   try {
-    if (!requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if (!entitlement) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if (!entitlement.tier.monitoring) return res.status(403).json({error:'Website monitoring is not included in SEO Intelligence. Upgrade to SEO Growth or SEO Super Agent.'});
+    const frequencyDays=entitlement.tier.monitoringFrequencyDays;
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
     if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
