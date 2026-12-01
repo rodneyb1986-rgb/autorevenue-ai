@@ -618,6 +618,63 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     res.set('Cache-Control','no-store').status(201).json({ok:true,draft,action});
   }catch(error){console.error('Customer SEO action draft failed:',{trace,message:error.message});res.status(/budget|limit/i.test(error.message)?429:400).json({error:'Could not prepare the SEO draft. Check the source audit and try again.'});}
 });
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-plan', customerSession, limited('customer-seo-implementation-plan',20,60*60*1000), async (req,res) => {
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount)return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount)return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{},actions=Array.isArray(payload.actions)?payload.actions:[];
+    const action=actions.find(a=>String(a.actionId)===String(req.params.actionId));
+    if(!action)return res.status(404).json({error:'Growth Plan action not found.'});
+    if(!action.draft||action.status!=='draft_prepared')return res.status(409).json({error:'Prepare and review the SEO draft before creating an implementation plan.'});
+    if(action.implementationPlan)return res.json({ok:true,existing:true,implementationPlan:action.implementationPlan,action});
+    const draft=action.draft;
+    const steps=(draft.items||[]).slice(0,8).map((item,index)=>({
+      id:'step-'+(index+1),targetUrl:item.targetUrl||null,
+      task:item.proposedChange||([item.titleTag&&'Update title tag: '+item.titleTag,item.metaDescription&&'Update meta description: '+item.metaDescription,item.h1&&'Update H1: '+item.h1].filter(Boolean).join('; ')||'Complete the reviewed SEO draft item.'),
+      contentOutline:Array.isArray(item.contentOutline)?item.contentOutline.slice(0,12):[],
+      ownerInputsRequired:Array.isArray(item.ownerInputsRequired)?item.ownerInputsRequired.slice(0,12):[],
+      validation:Array.isArray(item.validation)?item.validation.slice(0,12):[],
+      requiresFinalApproval:true
+    }));
+    if(!steps.length)return res.status(409).json({error:'The saved SEO draft has no implementation items.'});
+    const plan={schemaVersion:1,status:'awaiting_final_approval',createdAt:new Date().toISOString(),site:owned.rows[0].website,summary:String(draft.summary||action.title||'SEO implementation plan').slice(0,1000),steps,notApplied:true,published:false,executionEnabled:false,approvalRequired:'A separate owner approval is required before any implementation. This plan does not connect to or modify the website.'};
+    action.implementationPlan=plan;action.status='implementation_plan_ready';action.implementationStatus='Implementation plan prepared; awaiting separate final owner approval. No website changes applied.';
+    await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,implementationPlan:plan,action});
+  }catch(error){console.error('Customer SEO implementation plan failed:',error.message);res.status(503).json({error:'Could not prepare the implementation plan.'});}
+});
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-approve', customerSession, limited('customer-seo-implementation-approve',20,60*60*1000), async (req,res) => {
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount)return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount)return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{},actions=Array.isArray(payload.actions)?payload.actions:[];
+    const action=actions.find(a=>String(a.actionId)===String(req.params.actionId));
+    if(!action||!action.implementationPlan)return res.status(404).json({error:'Implementation plan not found.'});
+    if(action.implementationPlan.status==='approved_for_implementation')return res.json({ok:true,alreadyApproved:true,action});
+    if(action.implementationPlan.status!=='awaiting_final_approval')return res.status(409).json({error:'The implementation plan is not awaiting approval.'});
+    action.implementationPlan.status='approved_for_implementation';
+    action.implementationPlan.ownerApprovedAt=new Date().toISOString();
+    action.implementationPlan.ownerApprovalNote=String(req.body?.note||'').trim().slice(0,500);
+    action.implementationPlan.notApplied=true;
+    action.implementationPlan.published=false;
+    action.implementationPlan.executionEnabled=false;
+    action.status='implementation_approved';
+    action.implementationStatus='Final plan approval recorded. Execution remains disabled; no website changes applied.';
+    await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,action});
+  }catch(error){console.error('Customer SEO implementation approval failed:',error.message);res.status(503).json({error:'Could not save final implementation approval.'});}
+});
+
 app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
