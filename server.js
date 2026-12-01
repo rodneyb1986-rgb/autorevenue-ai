@@ -382,6 +382,38 @@ app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1
   res.json({token,expiresIn:30*24*60*60});
 });
 
+// Recover a customer's SEO entitlement from Stripe using the authenticated portal email.
+// This avoids depending on a previously delivered webhook while keeping customer scope strict.
+app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync', 10, 60 * 60 * 1000), async (req,res) => {
+  try {
+    const stripe = getStripeClient();
+    if (String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() !== 'test') return res.status(403).json({error:'Subscription recovery is enabled only on the isolated test service.'});
+    const customers = await stripe.customers.list({email:req.customerEmail,limit:10});
+    const customer = customers.data.find(c => normalizeCustomerEmail(c.email) === normalizeCustomerEmail(req.customerEmail));
+    if (!customer) return res.status(404).json({error:'No Stripe customer matches this signed-in email.'});
+    const subscriptions = await stripe.subscriptions.list({customer:customer.id,status:'all',limit:100});
+    const active = subscriptions.data.filter(sub => ['active','trialing'].includes(sub.status) &&
+      normalizeCustomerEmail(sub.metadata?.customerEmail || customer.email) === normalizeCustomerEmail(req.customerEmail) &&
+      (/^autorevenue-seo-/.test(String(sub.metadata?.productKey || '')) || /seo/i.test(String(sub.metadata?.productName || '')))
+    );
+    if (!active.length) return res.status(404).json({error:'No active SEO service subscription was found for this account.'});
+    const next = structuredClone(state);
+    for (const sub of active) {
+      const record = next.subscriptions.find(x => x.stripeSubscriptionId === sub.id);
+      const row = {stripeSubscriptionId:sub.id,customerId:customer.id,customerEmail:req.customerEmail,status:sub.status,
+        productName:sub.metadata?.productName || 'SEO service',productId:sub.metadata?.productId || '',
+        productKey:sub.metadata?.productKey || '',seoTier:sub.metadata?.seoTier || '',
+        currentPeriodEnd:sub.current_period_end ? new Date(sub.current_period_end * 1000).toISOString() : null,
+        cancelAtPeriodEnd:Boolean(sub.cancel_at_period_end),updatedAt:new Date().toISOString(),createdAt:record?.createdAt || new Date(sub.created * 1000).toISOString()};
+      if (record) Object.assign(record,row); else next.subscriptions.unshift(row);
+    }
+    await saveState(next);
+    const entitlement = getCustomerSeoEntitlement(req.customerEmail);
+    if (!entitlement) return res.status(403).json({error:'An active subscription was found, but its SEO tier could not be identified.'});
+    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.tier.name}});
+  } catch(error) { console.error('Customer SEO subscription sync failed:',error.message); res.status(503).json({error:'Could not verify your SEO subscription with Stripe right now.'}); }
+});
+
 function getCustomerSeoSubscription(email) {
   return (state.subscriptions || []).filter(x =>
     normalizeCustomerEmail(x.customerEmail) === normalizeCustomerEmail(email) &&
