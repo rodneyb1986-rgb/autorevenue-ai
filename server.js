@@ -582,6 +582,42 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   } catch(error) { console.error('Customer SEO action approval failed:',error.message); res.status(503).json({error:'Could not save this approval. Please try again.'}); }
 });
 
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/draft', customerSession, limited('customer-seo-action-draft',10,60*60*1000), aiDailyBudget, async (req,res) => {
+  const trace=crypto.randomUUID();res.setHeader('X-AutoRevenue-Trace',trace);
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
+    if(!pool||!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL) return res.status(503).json({error:'Draft generation requires configured AI and persistent storage.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,name,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount)return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount)return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{},actions=Array.isArray(payload.actions)?payload.actions:[];
+    const action=actions.find(a=>a.actionId===req.params.actionId);
+    if(!action)return res.status(404).json({error:'Growth Plan action not found.'});
+    if(action.status!=='approved'||!action.ownerApprovedAt)return res.status(409).json({error:'Owner approval is required before preparing this draft.'});
+    if(action.draft)return res.json({ok:true,existing:true,draft:action.draft,action});
+    const auditResult=await pool.query("SELECT payload,created_at FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
+    if(!auditResult.rowCount)return res.status(409).json({error:'The source technical audit is unavailable. Run a new audit and Growth Plan.'});
+    const audit=auditResult.rows[0].payload||{},allowed=new Set((audit.pages||[]).map(p=>String(p.url||'')));
+    const urls=(action.affectedUrls||[]).filter(u=>allowed.has(u)).slice(0,8);
+    const pageEvidence=(audit.pages||[]).filter(p=>urls.includes(p.url)).map(p=>({url:p.url,title:p.title||'',description:p.description||p.metaDescription||'',h1:p.h1||[],status:p.status,issues:p.issues||[]}));
+    const system='You are an expert technical SEO editor. Use only supplied evidence. Never invent company facts, products, prices, locations, rankings, search volume or performance data. Use [OWNER INPUT REQUIRED] for missing facts. Return valid JSON only.';
+    const prompt='Prepare a reviewable draft for this approved SEO action. Project: '+JSON.stringify({name:owned.rows[0].name,website:owned.rows[0].website})+'. Action: '+JSON.stringify({category:action.category,title:action.title,rationale:action.rationale,evidence:action.evidence,steps:action.steps,validation:action.validation,kpi:action.kpi,affectedUrls:urls})+'. Page evidence: '+JSON.stringify(pageEvidence)+'. Return exactly {"draftType":"title_meta|content_brief|technical_change|measurement_plan|research_brief","summary":"...","items":[{"targetUrl":"exact supplied URL or null","titleTag":"draft or empty","metaDescription":"draft or empty","h1":"draft or empty","contentOutline":["..."],"proposedChange":"...","ownerInputsRequired":["..."],"validation":["..."]}],"assumptions":["..."],"notApplied":true}. Include only relevant fields; do not fabricate. Limit to 8 items.';
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:Math.min(3000,Math.max(500,Number(process.env.AI_MAX_OUTPUT_TOKENS)||3000))});
+    await recordAIUsage(completion,'Customer SEO action draft');
+    if(completion.choices?.[0]?.finish_reason==='length')throw new Error('Draft response was truncated.');
+    const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^\u0060{3}(?:json)?\s*/i,'').replace(/\s*\u0060{3}$/,'');
+    const draft=JSON.parse(raw);if(!draft||typeof draft.summary!=='string'||!Array.isArray(draft.items))throw new Error('AI response did not match the SEO draft format.');
+    draft.items=draft.items.slice(0,8).map(item=>({...item,targetUrl:urls.includes(item.targetUrl)?item.targetUrl:null,titleTag:String(item.titleTag||'').slice(0,300),metaDescription:String(item.metaDescription||'').slice(0,500),h1:String(item.h1||'').slice(0,300),contentOutline:Array.isArray(item.contentOutline)?item.contentOutline.slice(0,12).map(x=>String(x).slice(0,500)):[],proposedChange:String(item.proposedChange||'').slice(0,3000),ownerInputsRequired:Array.isArray(item.ownerInputsRequired)?item.ownerInputsRequired.slice(0,12).map(x=>String(x).slice(0,500)):[],validation:Array.isArray(item.validation)?item.validation.slice(0,12).map(x=>String(x).slice(0,500)):[]}));
+    draft.schemaVersion=1;draft.generatedAt=new Date().toISOString();draft.status='draft_ready';draft.notApplied=true;draft.deploymentStatus='not_connected';
+    action.draft=draft;action.status='draft_prepared';action.implementationStatus='Draft prepared for owner review; no website changes applied';
+    await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,draft,action});
+  }catch(error){console.error('Customer SEO action draft failed:',{trace,message:error.message});res.status(/budget|limit/i.test(error.message)?429:400).json({error:'Could not prepare the SEO draft. Check the source audit and try again.'});}
+});
 app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
