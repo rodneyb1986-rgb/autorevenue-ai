@@ -763,23 +763,36 @@ app.post('/api/admin/seo/self-site/execute', requireAuth, limited('admin-self-se
   const changes = {};
   if (Object.prototype.hasOwnProperty.call(req.body || {}, 'titleTag')) changes.title = req.body.titleTag;
   if (Object.prototype.hasOwnProperty.call(req.body || {}, 'metaDescription')) changes.metaDescription = req.body.metaDescription;
-  if (!Object.keys(changes).length || Object.keys(req.body || {}).some(k => !['targetUrl','titleTag','metaDescription','approvalNote'].includes(k))) {
+  if (!Object.keys(changes).length || Object.keys(req.body || {}).some(k => !['targetUrl','titleTag','metaDescription'].includes(k))) {
     return res.status(400).json({ error: 'Provide only targetUrl, titleTag and/or metaDescription.' });
   }
-  let executionId;
+  const executionId = crypto.randomUUID();
+  let backupSaved = false;
   try {
     const { validateExecutionConfig } = require('./lib/seo-repo-executor');
     validateExecutionConfig(process.env);
-    executionId = crypto.randomUUID();
-    const result = await commitHtmlMetadata({ filePath, changes });
-    await pool.query(
-      'INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,commit_sha,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-      [executionId,'rodneyb1986-rgb/autorevenue-ai','autorevenue-ai-2.0-test',filePath,targetUrl,result.original,result.updated,result.commitSha,result.changed?'committed':'unchanged']
-    );
+    const result = await commitHtmlMetadata({
+      filePath, changes,
+      beforeCommit: async snapshot => {
+        await pool.query(
+          'INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+          [executionId,'rodneyb1986-rgb/autorevenue-ai',snapshot.branch,snapshot.path,targetUrl,snapshot.original,snapshot.updated,'pending']
+        );
+        backupSaved = true;
+      }
+    });
+    if (!result.changed) {
+      await pool.query(
+        'INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [executionId,'rodneyb1986-rgb/autorevenue-ai','autorevenue-ai-2.0-test',filePath,targetUrl,result.original,result.updated,'unchanged']
+      );
+    } else {
+      await pool.query("UPDATE autorevenue_ai_seo_repo_executions SET commit_sha=$1,status='committed',updated_at=now() WHERE id=$2",[result.commitSha,executionId]);
+    }
     res.set('Cache-Control','no-store').json({ ok:true, executionId, targetUrl, filePath, branch:'autorevenue-ai-2.0-test', changed:result.changed, commitSha:result.commitSha, published:false, message:result.changed?'Approved metadata committed to the isolated test branch.':'The requested metadata already matches; no commit was created.' });
   } catch (error) {
-    if (executionId) {
-      try { await pool.query("INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,status,error_message) VALUES ($1,$2,$3,$4,$5,'','', 'failed',$6)",[executionId,'rodneyb1986-rgb/autorevenue-ai','autorevenue-ai-2.0-test',filePath,targetUrl,String(error.message||'Execution failed').slice(0,500)]); } catch (auditError) { console.error('SEO execution failure audit could not be saved:',auditError.message); }
+    if (backupSaved) {
+      try { await pool.query("UPDATE autorevenue_ai_seo_repo_executions SET status='failed',error_message=$1,updated_at=now() WHERE id=$2",[String(error.message||'Execution failed').slice(0,500),executionId]); } catch (auditError) { console.error('SEO execution failure audit could not be updated:',auditError.message); }
     }
     console.error('Admin self-site SEO execution failed:',error.message);
     res.status(400).json({ error: String(error.message || 'SEO execution failed; no production changes were made.').slice(0,500) });
