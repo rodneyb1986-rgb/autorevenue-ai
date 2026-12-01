@@ -2144,9 +2144,8 @@ async function ensureSeoServiceProducts() {
   const next = structuredClone(state);
   next.products = Array.isArray(next.products) ? next.products : [];
   let changed = false;
-  const offerKeyMigration = {"rankpilot-keyword-research-149":"autorevenue-seo-keyword-research-149","rankpilot-growth-strategy-399":"autorevenue-seo-growth-strategy-399","rankpilot-professional-strategy-799":"autorevenue-seo-professional-strategy-799","rankpilot-growth-management-499-month":"autorevenue-seo-growth-management-499-month","rankpilot-premium-management-999-month":"autorevenue-seo-premium-management-999-month"};
   for (const product of next.products) {
-    const migratedKey = offerKeyMigration[product.key];
+    const migratedKey = typeof product.key === 'string' ? product.key.replace(/^[^-]+-(keyword-research-149|growth-strategy-399|professional-strategy-799|growth-management-499-month|premium-management-999-month)$/, 'autorevenue-seo-$1') : null;
     if (migratedKey && !next.products.some(other => other !== product && other.key === migratedKey)) {
       product.key = migratedKey;
       changed = true;
