@@ -519,7 +519,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited(
     const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
     const plan=JSON.parse(raw);if(typeof plan.executiveSummary!=='string'||!Array.isArray(plan.actions))throw new Error('AI response did not match Growth Plan format.');
     const allowed=new Set(evidence.pages.map(p=>p.url)),safe=(v,n=1200)=>String(v??'').slice(0,n);
-    const actions=plan.actions.slice(0,8).map(a=>({category:['technical','content','internal_links','performance','measurement','research'].includes(a.category)?a.category:'research',title:safe(a.title,180),rationale:safe(a.rationale),evidence:safe(a.evidence),affectedUrls:Array.isArray(a.affectedUrls)?a.affectedUrls.filter(u=>allowed.has(u)).slice(0,8):[],priority:['Critical','High','Medium','Low'].includes(a.priority)?a.priority:'Medium',confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',effort:['S','M','L'].includes(a.effort)?a.effort:'M',expectedImpact:safe(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,4).map(x=>safe(x,500)):[],validation:safe(a.validation),kpi:safe(a.kpi),approvalRequired:true,status:'Needs approval'})).filter(a=>a.title&&a.steps.length);
+    const actions=plan.actions.slice(0,8).map(a=>({actionId:crypto.randomUUID(),status:'recommended',ownerApprovedAt:null,category:['technical','content','internal_links','performance','measurement','research'].includes(a.category)?a.category:'research',title:safe(a.title,180),rationale:safe(a.rationale),evidence:safe(a.evidence),affectedUrls:Array.isArray(a.affectedUrls)?a.affectedUrls.filter(u=>allowed.has(u)).slice(0,8):[],priority:['Critical','High','Medium','Low'].includes(a.priority)?a.priority:'Medium',confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',effort:['S','M','L'].includes(a.effort)?a.effort:'M',expectedImpact:safe(a.expectedImpact),steps:Array.isArray(a.steps)?a.steps.slice(0,4).map(x=>safe(x,500)):[],validation:safe(a.validation),kpi:safe(a.kpi),approvalRequired:true,status:'Needs approval'})).filter(a=>a.title&&a.steps.length);
     const report={sourceAuditId:auditRow.id,website:project.website,projectName:project.name,executiveSummary:safe(plan.executiveSummary,2000),dataGaps:Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,12).map(x=>safe(x,500)):[],actions,approvalRequired:true,generatedAt:new Date().toISOString()};
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,project.id,'growth_plan',report]);
     res.set('Cache-Control','no-store').status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,...report}});
@@ -557,6 +557,30 @@ app.put('/api/customer/seo/projects/:id/monitoring', customerSession, limited('c
     res.json({ok:true,schedule:result.rows[0]});
   } catch(error) { console.error('SEO monitoring update failed:',error.message); res.status(503).json({error:'Could not update monitoring settings.'}); }
 });
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/approve', customerSession, limited('customer-seo-action-approve',30,60*60*1000), async (req,res) => {
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'Growth Plan action approvals require SEO Growth or SEO Super Agent.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount) return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{};
+    const actions=Array.isArray(payload.actions)?payload.actions:[];
+    const action=actions.find(item=>item.actionId===req.params.actionId);
+    if(!action) return res.status(404).json({error:'Growth Plan action not found.'});
+    if(action.status==='approved') return res.json({ok:true,alreadyApproved:true,action});
+    const now=new Date().toISOString();
+    action.status='approved';
+    action.ownerApprovedAt=now;
+    action.approvalNote=String(req.body?.note||'').trim().slice(0,500);
+    action.implementationStatus='Approved for preparation; no website changes applied';
+    await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,action});
+  } catch(error) { console.error('Customer SEO action approval failed:',error.message); res.status(503).json({error:'Could not save this approval. Please try again.'}); }
+});
+
 app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
