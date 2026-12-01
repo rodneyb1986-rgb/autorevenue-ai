@@ -49,7 +49,7 @@ function view(name){if(name==='seo'){loadSeoAudits();loadSavedSeoGrowthPlan();re
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
-function seoSearchConsoleHost(value){try{const raw=String(value||'').trim();const url=raw.startsWith('sc-domain:')?'https://'+raw.slice(10):raw;return new URL(url).hostname.toLowerCase().replace(/^www\\./,'')}catch{return ''}}
+function seoSearchConsoleHost(value){try{const raw=String(value||'').trim();const url=raw.startsWith('sc-domain:')?'https://'+raw.slice(10):raw;return new URL(url).hostname.toLowerCase().replace(/^www\./,'')}catch{return ''}}
 async function loadSeoIntegrations(){
  try{
   const data=await api('/api/seo/integrations/status');
