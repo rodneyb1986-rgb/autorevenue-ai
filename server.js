@@ -415,11 +415,17 @@ app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync',
 });
 
 function getCustomerSeoSubscription(email) {
+  const rank = { intelligence: 1, growth: 2, super_agent: 3 };
   return (state.subscriptions || []).filter(x =>
     normalizeCustomerEmail(x.customerEmail) === normalizeCustomerEmail(email) &&
     ['active','trialing'].includes(String(x.status || '').toLowerCase()) &&
     /seo/i.test(String(x.productName || ''))
-  ).sort((a,b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
+  ).sort((a,b) => {
+    const tierA = getSeoTier(a)?.id || 'intelligence';
+    const tierB = getSeoTier(b)?.id || 'intelligence';
+    return (rank[tierB] - rank[tierA]) ||
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+  })[0] || null;
 }
 function getCustomerSeoEntitlement(email) {
   const subscription = getCustomerSeoSubscription(email);
@@ -1886,7 +1892,7 @@ async function runDueSeoMonitoring() {
     for(const item of due.rows) {
       const customer=await pool.query('SELECT email FROM autorevenue_ai_seo_customers WHERE id=$1',[item.customer_id]);
       const email=customer.rows[0]?.email||'';
-      if(!email||!requireSeoEntitlement(email)) {
+      if(!email||!await requireSeoEntitlement(email)) {
         await pool.query('UPDATE autorevenue_ai_seo_monitoring SET enabled=false,next_run_at=NULL,last_error=$2,updated_at=now() WHERE project_id=$1',[item.project_id,'Paused: active SEO subscription required.']);
         continue;
       }
