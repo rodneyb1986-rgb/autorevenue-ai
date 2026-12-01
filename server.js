@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
+const { commitHtmlMetadata } = require('./lib/seo-repo-executor');
 const { buildSeoStagingProposal } = require('./lib/seo-staging');
 const { googleAccessToken, searchConsoleReport, inspectUrlIndexing, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
@@ -202,6 +203,7 @@ async function initStorage() {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_projects_customer_idx ON autorevenue_ai_seo_projects(customer_id, created_at DESC)");
@@ -748,6 +750,42 @@ app.post('/api/login', limited('login', 10, 15 * 60 * 1000), async (req, res) =>
   try { res.json({ token: await createSession() }); } catch (error) { console.error('Session creation failed:', error.message); res.status(503).json({ error: 'Could not create a secure session.' }); }
 });
 app.post('/api/logout', requireAuth, async (req, res) => { sessions.delete(req.sessionToken); if (pool) await pool.query('DELETE FROM autorevenue_ai_sessions WHERE token_hash = $1', [crypto.createHash('sha256').update(req.sessionToken).digest('hex')]); res.json({ ok: true }); });
+
+app.post('/api/admin/seo/self-site/execute', requireAuth, limited('admin-self-seo-execute', 5, 60 * 60 * 1000), async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Persistent audit storage is required; no changes were made.' });
+  const targetUrl = String(req.body?.targetUrl || '').trim();
+  const targets = new Map([
+    ['https://autorevenueai.com/', 'public/index.html'],
+    ['https://autorevenueai.com/seo-services.html', 'public/seo-services.html']
+  ]);
+  const filePath = targets.get(targetUrl);
+  if (!filePath) return res.status(400).json({ error: 'Only the two allowlisted AutoRevenue AI pages can be changed.' });
+  const changes = {};
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, 'titleTag')) changes.title = req.body.titleTag;
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, 'metaDescription')) changes.metaDescription = req.body.metaDescription;
+  if (!Object.keys(changes).length || Object.keys(req.body || {}).some(k => !['targetUrl','titleTag','metaDescription','approvalNote'].includes(k))) {
+    return res.status(400).json({ error: 'Provide only targetUrl, titleTag and/or metaDescription.' });
+  }
+  let executionId;
+  try {
+    const { validateExecutionConfig } = require('./lib/seo-repo-executor');
+    validateExecutionConfig(process.env);
+    executionId = crypto.randomUUID();
+    const result = await commitHtmlMetadata({ filePath, changes });
+    await pool.query(
+      'INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,commit_sha,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+      [executionId,'rodneyb1986-rgb/autorevenue-ai','autorevenue-ai-2.0-test',filePath,targetUrl,result.original,result.updated,result.commitSha,result.changed?'committed':'unchanged']
+    );
+    res.set('Cache-Control','no-store').json({ ok:true, executionId, targetUrl, filePath, branch:'autorevenue-ai-2.0-test', changed:result.changed, commitSha:result.commitSha, published:false, message:result.changed?'Approved metadata committed to the isolated test branch.':'The requested metadata already matches; no commit was created.' });
+  } catch (error) {
+    if (executionId) {
+      try { await pool.query("INSERT INTO autorevenue_ai_seo_repo_executions (id,repository,branch,file_path,target_url,original_content,updated_content,status,error_message) VALUES ($1,$2,$3,$4,$5,'','', 'failed',$6)",[executionId,'rodneyb1986-rgb/autorevenue-ai','autorevenue-ai-2.0-test',filePath,targetUrl,String(error.message||'Execution failed').slice(0,500)]); } catch (auditError) { console.error('SEO execution failure audit could not be saved:',auditError.message); }
+    }
+    console.error('Admin self-site SEO execution failed:',error.message);
+    res.status(400).json({ error: String(error.message || 'SEO execution failed; no production changes were made.').slice(0,500) });
+  }
+});
+
 
 // Secure customer intake: one-time, expiring invitation links. Tokens are stored hashed.
 app.post('/api/client-intake/invites', requireAuth, limited('client-intake-invite', 30, 60 * 60 * 1000), async (req, res) => {
