@@ -1370,9 +1370,9 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
   const target=String(req.body?.target||'').trim().slice(0,2048);
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)|| (state.seoAudits||[]).find(x=>x.target===target);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first.'});
-  const host=new URL(audit.target).hostname.toLowerCase().replace(/^www\\./,'');
+  const host=new URL(audit.target).hostname.toLowerCase().replace(/^www\./,'');
   const deploymentContext=buildSeoDeploymentContext({audit,publicDir:PUBLIC,serverSource:safeReadServerSource(),env:process.env});
-  const gsc=(state.seoSearchConsoleReports||[]).filter(report=>{try{const property=String(report.siteUrl||'').trim();const reportHost=(property.startsWith('sc-domain:')?'https://'+property.slice(10):property);return new URL(reportHost).hostname.toLowerCase().replace(/^www\\./,'')===host}catch{return false}}).sort((a,b)=>String(b.endDate||'').localeCompare(String(a.endDate||''))||String(b.startDate||'').localeCompare(String(a.startDate||'')))[0]||null;
+  const gsc=(state.seoSearchConsoleReports||[]).filter(report=>{try{const property=String(report.siteUrl||'').trim();const reportHost=(property.startsWith('sc-domain:')?'https://'+property.slice(10):property);return new URL(reportHost).hostname.toLowerCase().replace(/^www\./,'')===host}catch{return false}}).sort((a,b)=>String(b.endDate||'').localeCompare(String(a.endDate||''))||String(b.startDate||'').localeCompare(String(a.startDate||'')))[0]||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const issues=[...(audit.issues||[])];
   const rank={Critical:4,High:3,Medium:2,Low:1};
