@@ -1735,6 +1735,11 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
   }
 });
 
+app.use('/admin', (req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
+
 app.get('*', (req, res) => {
   const file = path.join(PUBLIC, 'index.html');
   if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
