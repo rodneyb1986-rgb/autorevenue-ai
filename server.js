@@ -1872,13 +1872,18 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
           : await googleAccessToken(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
         const utcDay=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
         const endDate=utcDay(-3),startDate=utcDay(-30),priorEndDate=utcDay(-31),priorStartDate=utcDay(-58);
-        const [currentWindow,priorWindow]=await Promise.all([
+        const [currentWindowResult,priorWindowResult]=await Promise.allSettled([
           searchConsoleReport({accessToken:token,siteUrl,startDate,endDate}),
           searchConsoleReport({accessToken:token,siteUrl,startDate:priorStartDate,endDate:priorEndDate})
         ]);
+        const currentWindow=currentWindowResult.status==='fulfilled'?currentWindowResult.value:{siteUrl,startDate,endDate,pageRows:[],queryRows:[],requestError:String(currentWindowResult.reason?.message||'Current Search Console report failed.')};
+        const priorWindow=priorWindowResult.status==='fulfilled'?priorWindowResult.value:{siteUrl,startDate:priorStartDate,endDate:priorEndDate,pageRows:[],queryRows:[],requestError:String(priorWindowResult.reason?.message||'Prior Search Console report failed.')};
         const sampledUrls=[...new Set((audit.pages||[]).map(page=>String(page.url||'')).filter(Boolean))].slice(0,5);
         if(!sampledUrls.length)throw new Error('The saved crawl has no sampled URLs to inspect.');
-        const indexingResults=await Promise.all(sampledUrls.map(url=>inspectUrlIndexing({accessToken:token,siteUrl,inspectionUrl:url})));
+        const indexingResults=await Promise.all(sampledUrls.map(async url=>{
+          try{return await inspectUrlIndexing({accessToken:token,siteUrl,inspectionUrl:url});}
+          catch(error){return {inspectionUrl:url,inspectionError:String(error?.message||'URL Inspection failed.'),inspectionStatus:'request_failed'};}
+        }));
         const normalizePageUrl=value=>{const href=new URL(value).href;return href.endsWith('/')?href.slice(0,-1):href;};
         const pageMetric=(report,url)=>(report.pageRows||[]).find(row=>{try{return normalizePageUrl(row.page)===normalizePageUrl(url);}catch{return row.page===url;}})||{page:url,clicks:0,impressions:0,ctr:0,position:null};
         const pageComparisons=sampledUrls.map(url=>{
@@ -1889,7 +1894,7 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute'
         nextGsc.seoSearchConsoleReports.unshift({...currentWindow,reportPurpose:'approved_indexing_baseline_current_window'});nextGsc.seoSearchConsoleReports.unshift({...priorWindow,reportPurpose:'approved_indexing_baseline_prior_window'});
         nextGsc.seoSearchConsoleReports=nextGsc.seoSearchConsoleReports.slice(0,30);await saveState(nextGsc);
         const diagnostics=buildIndexingDiagnostics({audit,indexInspection:indexingResults,pageComparisons});
-        evidence={operation:'approved_search_console_indexing_baseline',site:audit.target,property:siteUrl,sampledUrlCount:sampledUrls.length,reportingWindows:{prior:{startDate:priorStartDate,endDate:priorEndDate},current:{startDate,endDate},comparison:'Two adjacent 28-day windows; final data requested with a three-day lag.'},indexInspection:indexingResults,pageComparisons,diagnostics,limitations:['Google URL Inspection reports the latest known indexed state and is not a live crawl or guarantee of current search results.','Search Console page rows may omit URLs with no reportable data; zero-valued rows here mean no row was returned for that URL in that window, not proof of zero indexing.','Average position is a period-level metric, not an exact rank or proof of causation.','No website files, metadata, code, content, or settings were changed.']};
+        evidence={operation:'approved_search_console_indexing_baseline',site:audit.target,property:siteUrl,sampledUrlCount:sampledUrls.length,reportingWindows:{prior:{startDate:priorStartDate,endDate:priorEndDate},current:{startDate,endDate},comparison:'Two adjacent 28-day windows; final data requested with a three-day lag.'},reportErrors:[currentWindow,priorWindow].filter(x=>x.requestError).map(x=>x.requestError),indexInspection:indexingResults,pageComparisons,diagnostics,limitations:['Google URL Inspection reports the latest known indexed state and is not a live crawl or guarantee of current search results.','Search Console page rows may omit URLs with no reportable data; zero-valued rows here mean no row was returned for that URL in that window, not proof of zero indexing.','Average position is a period-level metric, not an exact rank or proof of causation.','No website files, metadata, code, content, or settings were changed.']};
       }else{
         evidence={operation:'read_only_seo_evidence_review',site:audit.target,auditDate:audit.startedAt,pagesCrawled:audit.pagesCrawled,sourceIssueCount:matching.length,sourceIssues:matching.slice(0,10).map(issue=>({code:issue.code,severity:issue.severity,url:issue.url,message:issue.message})),affectedUrls:[...new Set(matching.map(x=>x.url).filter(Boolean))].slice(0,10),limitations:['This execution reviewed saved crawl evidence only.','No website files, metadata, code, content, or settings were changed.','Implementation and publication still require a separate explicit approval and a supported deployment workflow.']};
       }
