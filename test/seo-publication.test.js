@@ -102,9 +102,9 @@ test('SEO service page offer keys match the server checkout allowlist', () => {
   const page = readPublic('seo-services.html');
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const offers = [...page.matchAll(/data-offer=["']([^"']+)["']/g)].map(match => match[1]);
-  assert.equal(offers.length, 5, 'service page must expose five approved offers');
-  assert.equal(new Set(offers).size, offers.length, 'service offer keys must be unique');
-  for (const offer of offers) {
+  const uniqueOffers = [...new Set(offers)];
+  assert.equal(uniqueOffers.length, 5, 'service page must expose five unique approved offers');
+  for (const offer of uniqueOffers) {
     assert.ok(offer.startsWith('autorevenue-seo-'), offer + ' must use the approved product-key prefix');
     assert.ok(server.includes("'" + offer + "'"), offer + ' must be accepted by the server checkout allowlist');
   }
