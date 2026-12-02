@@ -83,6 +83,8 @@ test('robots.txt advertises the preferred sitemap and does not block public SEO 
 test('public SEO pages and checkout configuration contain no legacy RankPilot branding', () => {
   const publicFiles = [
     'index.html',
+    'app.js',
+    'style.css',
     'marketing.html',
     'seo-services.html',
     'ecommerce-seo-services.html',
