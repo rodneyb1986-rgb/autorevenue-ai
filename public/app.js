@@ -45,7 +45,35 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+
+async function loadSelfSiteExecutionStatus(){
+ const state=$('#self-seo-ready-state'),details=$('#self-seo-ready-details'),note=$('#self-seo-ready-note'),button=$('#self-seo-ready-refresh');
+ if(!state||!details||!note)return;
+ if(button)button.disabled=true;
+ state.textContent='CHECKING…';note.textContent='Checking test-only execution configuration…';
+ try{
+  const data=await api('/api/admin/seo/self-site/status');
+  const checks=[
+   ['GitHub repository',data.repositoryConfigured],
+   ['Allowed test branch',data.configuredBranchCorrect],
+   ['Deployed test branch',data.deployedBranchCorrect],
+   ['Test service detected',data.testServiceDetected],
+   ['GitHub token present',data.githubTokenConfigured],
+   ['Persistent audit storage',data.persistentAuditStorage]
+  ];
+  details.innerHTML=checks.map(([label,ok])=>'<div class="config"><strong>'+esc(label)+'</strong><small class="'+(ok?'ok':'warn')+'">'+(ok?'Ready':'Needs attention')+'</small></div>').join('');
+  const ready=Boolean(data.executionReady)&&checks.every(x=>x[1]===true);
+  state.textContent=ready?'READY · TEST ONLY':'NOT READY';
+  state.className='tag '+(ready?'ok':'warn');
+  note.textContent=ready?'All checks passed. No SEO changes have been executed. Production writes remain disabled.':'One or more checks need attention. SEO execution remains paused. Production writes remain disabled.';
+ }catch(error){
+  details.innerHTML='<div class="empty">Could not retrieve readiness: '+esc(error.message)+'</div>';
+  state.textContent='CHECK FAILED';state.className='tag warn';note.textContent='No changes were made.';
+ }finally{if(button)button.disabled=false}
+}
+document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
+
+function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
