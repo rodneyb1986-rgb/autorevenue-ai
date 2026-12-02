@@ -751,6 +751,17 @@ app.post('/api/login', limited('login', 10, 15 * 60 * 1000), async (req, res) =>
 });
 app.post('/api/logout', requireAuth, async (req, res) => { sessions.delete(req.sessionToken); if (pool) await pool.query('DELETE FROM autorevenue_ai_sessions WHERE token_hash = $1', [crypto.createHash('sha256').update(req.sessionToken).digest('hex')]); res.json({ ok: true }); });
 
+app.get('/api/admin/seo/self-site/status', requireAuth, async (req, res) => {
+  const checks = {
+    repositoryConfigured: process.env.SEO_GITHUB_REPOSITORY === 'rodneyb1986-rgb/autorevenue-ai',
+    configuredBranchCorrect: process.env.SEO_GITHUB_BRANCH === 'autorevenue-ai-2.0-test',
+    deployedBranchCorrect: process.env.RENDER_GIT_BRANCH === 'autorevenue-ai-2.0-test',
+    testServiceDetected: String(process.env.RENDER_SERVICE_NAME || '').toLowerCase().includes('test') || String(process.env.APP_BASE_URL || '').toLowerCase().includes('2-0-test'),
+    githubTokenConfigured: Boolean(String(process.env.SEO_GITHUB_TOKEN || '').trim()),
+    persistentAuditStorage: Boolean(pool)
+  };
+  res.set('Cache-Control','no-store').json({ ok:Object.values(checks).every(Boolean), checks, executionReady:Object.values(checks).every(Boolean), productionWritesEnabled:false });
+});
 app.post('/api/admin/seo/self-site/execute', requireAuth, limited('admin-self-seo-execute', 5, 60 * 60 * 1000), async (req, res) => {
   if (!pool) return res.status(503).json({ error: 'Persistent audit storage is required; no changes were made.' });
   const targetUrl = String(req.body?.targetUrl || '').trim();
