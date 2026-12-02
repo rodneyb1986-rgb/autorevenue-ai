@@ -226,3 +226,17 @@ footer{padding:30px 0 14px;color:#8295b1}
 .seo-diagnostic-notes summary{cursor:pointer;color:#c6d8f2}
 .seo-diagnostic-notes li{margin:6px 0;line-height:1.5}
 @media(max-width:740px){.seo-diagnostic-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-diagnostic-url>div{display:block}.seo-diagnostic-url>div small{display:block;margin-top:4px}}
+
+/* Public homepage information beneath the private workspace sign-in. */
+.login-wrap{align-content:center;gap:22px}
+.login-intro{width:min(760px,100%);padding:26px 30px;border:1px solid #263b58;border-radius:16px;background:rgba(15,27,46,.92);box-shadow:0 18px 60px #0005}
+.login-intro h2{font-size:clamp(22px,4vw,30px);line-height:1.2;margin:8px 0 10px;color:var(--text)}
+.login-intro>p:not(.eyebrow){color:#b4c3d8;line-height:1.7;margin:10px 0}
+.login-intro-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}
+.login-intro-grid article{padding:13px;border:1px solid #263b58;border-radius:11px;background:#0c1728}
+.login-intro-grid h3{font-size:13px;margin:0 0 7px;color:#eaf4ff}
+.login-intro-grid article p{font-size:12px;line-height:1.6;color:#9fb1ca;margin:0}
+.login-intro-note{font-size:12px}
+.login-intro-link{display:inline-block;margin-top:5px;color:var(--cyan);font-weight:750;text-decoration:none}
+.login-intro-link:hover{text-decoration:underline}
+@media(max-width:650px){.login-intro{padding:20px}.login-intro-grid{grid-template-columns:1fr}}
