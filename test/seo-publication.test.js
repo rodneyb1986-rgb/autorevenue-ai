@@ -34,14 +34,14 @@ test('sitemap contains each approved, indexable public landing page with its can
 
 test('approved indexable SEO service pages are discoverable in the sitemap', () => {
   const urls = sitemapUrls();
-  for (const file of ['index.html', 'seo-services.html', 'ecommerce-seo-services.html']) {
+  for (const file of ['index.html', 'seo-services.html', 'keyword-research-services.html', 'monthly-seo-management.html', 'how-much-does-seo-cost-small-business.html', 'what-is-keyword-research-business-guide.html', 'ecommerce-seo-services.html']) {
     const canonical = readPublic(file).match(/<link\s+rel=["']canonical["']\s+href=["']([^"']+)["']/i)?.[1];
     assert.ok(canonical, file + ' must declare a canonical');
     assert.ok(urls.includes(canonical), file + ' must be included in sitemap.xml');
   }
 });
 
-test('draft SEO pages marked noindex remain excluded from the sitemap', () => {
+test('four SEO resource pages are indexable and included in the sitemap', () => {
   const urls = sitemapUrls();
   for (const file of [
     'keyword-research-services.html',
@@ -50,10 +50,27 @@ test('draft SEO pages marked noindex remain excluded from the sitemap', () => {
     'what-is-keyword-research-business-guide.html'
   ]) {
     const html = readPublic(file);
-    assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i, file + ' must retain its draft noindex directive');
+    assert.doesNotMatch(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i, file + ' must be indexable');
     const canonical = html.match(/<link\s+rel=["']canonical["']\s+href=["']([^"']+)["']/i)?.[1];
-    if (canonical) assert.ok(!urls.includes(canonical), file + ' must not appear in sitemap while noindex');
+    assert.ok(canonical, file + ' must declare a self-referencing canonical');
+    assert.ok(urls.includes(canonical), file + ' must appear in sitemap.xml');
   }
+});
+
+test('homepage and SEO services page link to the published SEO resource pages', () => {
+  for (const file of ['index.html', 'seo-services.html']) {
+    const html = readPublic(file);
+    for (const resource of ['keyword-research-services.html','monthly-seo-management.html','how-much-does-seo-cost-small-business.html','what-is-keyword-research-business-guide.html']) {
+      assert.ok(html.includes('/' + resource), file + ' must link to ' + resource);
+    }
+  }
+});
+
+test('private customer portal remains noindex and excluded from sitemap', () => {
+  const html = readPublic('customer-portal.html');
+  assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i);
+  const canonical = html.match(/<link\s+rel=["']canonical["']\s+href=["']([^"']+)["']/i)?.[1];
+  if (canonical) assert.ok(!sitemapUrls().includes(canonical));
 });
 
 test('robots.txt advertises the preferred sitemap and does not block public SEO pages', () => {
