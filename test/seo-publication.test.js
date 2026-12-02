@@ -79,3 +79,33 @@ test('robots.txt advertises the preferred sitemap and does not block public SEO 
   assert.match(robots, /Disallow:\s*\/api\//i);
   assert.match(robots, /Allow:\s*\//i);
 });
+
+test('public SEO pages and checkout configuration contain no legacy RankPilot branding', () => {
+  const publicFiles = [
+    'index.html',
+    'marketing.html',
+    'seo-services.html',
+    'ecommerce-seo-services.html',
+    'keyword-research-services.html',
+    'monthly-seo-management.html',
+    'how-much-does-seo-cost-small-business.html',
+    'what-is-keyword-research-business-guide.html'
+  ];
+  for (const file of publicFiles) {
+    assert.doesNotMatch(readPublic(file), /rankpilot/i, file + ' must not contain legacy branding');
+  }
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.doesNotMatch(server, /rankpilot/i, 'server must not contain legacy branding');
+});
+
+test('SEO service page offer keys match the server checkout allowlist', () => {
+  const page = readPublic('seo-services.html');
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const offers = [...page.matchAll(/data-offer=["']([^"']+)["']/g)].map(match => match[1]);
+  assert.equal(offers.length, 5, 'service page must expose five approved offers');
+  assert.equal(new Set(offers).size, offers.length, 'service offer keys must be unique');
+  for (const offer of offers) {
+    assert.ok(offer.startsWith('autorevenue-seo-'), offer + ' must use the approved product-key prefix');
+    assert.ok(server.includes("'" + offer + "'"), offer + ' must be accepted by the server checkout allowlist');
+  }
+});
