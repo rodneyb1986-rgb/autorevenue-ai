@@ -53,14 +53,16 @@ async function loadSelfSiteExecutionStatus(){
  state.textContent='CHECKING…';note.textContent='Checking test-only execution configuration…';
  try{
   const data=await api('/api/admin/seo/self-site/status');
+  const result=data.checks||data;
   const checks=[
-   ['GitHub repository',data.repositoryConfigured],
-   ['Allowed test branch',data.configuredBranchCorrect],
-   ['Deployed test branch',data.deployedBranchCorrect],
-   ['Test service detected',data.testServiceDetected],
-   ['GitHub token present',data.githubTokenConfigured],
-   ['Persistent audit storage',data.persistentAuditStorage]
+   ['GitHub repository',result.repositoryConfigured],
+   ['Allowed test branch',result.configuredBranchCorrect],
+   ['Deployed test branch',result.deployedBranchCorrect],
+   ['Test service detected',result.testServiceDetected],
+   ['GitHub token present',result.githubTokenConfigured],
+   ['Persistent audit storage',result.persistentAuditStorage]
   ];
+  details.className='config-grid';
   details.innerHTML=checks.map(([label,ok])=>'<div class="config"><strong>'+esc(label)+'</strong><small class="'+(ok?'ok':'warn')+'">'+(ok?'Ready':'Needs attention')+'</small></div>').join('');
   const ready=Boolean(data.executionReady)&&checks.every(x=>x[1]===true);
   state.textContent=ready?'READY · TEST ONLY':'NOT READY';
