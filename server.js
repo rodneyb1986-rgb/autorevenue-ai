@@ -491,6 +491,16 @@ app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-pr
     res.status(201).json({ok:true,project:result.rows[0]});
   } catch(error) { console.error('Customer SEO project create failed:',error.message); res.status(503).json({error:'Could not save this project right now.'}); }
 });
+app.delete('/api/customer/seo/projects/:id', customerSession, limited('customer-seo-project-delete',10,60*60*1000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to manage projects.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    // Tenant-scoped delete; dependent reports and monitoring rows cascade with the project.
+    const result=await pool.query('DELETE FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2 RETURNING id,name,website',[req.params.id,tenant.id]);
+    if(!result.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    res.json({ok:true,deletedProject:result.rows[0]});
+  } catch(error) { console.error('Customer SEO project delete failed:',error.message); res.status(503).json({error:'Could not delete this project right now.'}); }
+});
 app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('customer-seo-audit',3,60*60*1000), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
