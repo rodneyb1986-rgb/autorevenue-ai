@@ -62,3 +62,12 @@ test('customer portal uses real section tabs instead of one long anchor page', (
   assert.match(script, /function activatePortalTab/);
   assert.match(script, /aria-selected/);
 });
+
+test('customer portal exposes a one-click full SEO analysis workflow', () => {
+  assert.match(script, /data-full-analysis/);
+  assert.match(script, /Step 1 of 2/);
+  assert.match(script, /Step 2 of 2/);
+  assert.match(script, /\/api\/customer\/seo\/projects\/.*\/audit/);
+  assert.match(script, /\/growth-plan/);
+  assert.match(script, /No website changes have been applied/);
+});
