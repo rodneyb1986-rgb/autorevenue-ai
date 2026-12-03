@@ -45,3 +45,11 @@ test('customer portal script parses and uses the authenticated customer SEO APIs
 test('customer portal has no legacy RankPilot branding', () => {
   assert.doesNotMatch(html + script, /rankpilot/i);
 });
+
+test('customer portal renders plan benefits from server-provided tier capabilities', () => {
+  assert.match(script, /const capabilities=plan\.capabilities\|\|\{\}/);
+  assert.match(script, /capabilities\.growthPlans/);
+  assert.match(script, /capabilities\.contentDrafts/);
+  assert.match(script, /capabilities\.automatedExecution/);
+  assert.match(script, /approval-based planning available on an eligible upgrade/);
+});
