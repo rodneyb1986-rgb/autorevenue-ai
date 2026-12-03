@@ -17,12 +17,15 @@ function updatePortalOverview(){
  const bar=$('portal-plan-progress');if(bar)bar.style.width=used+'%';
  set('portal-plan-progress-label',projectLimit?portalMetrics.projects+' of '+projectLimit+' website projects used':'Your plan usage is shown here.');
  const benefits=$('portal-plan-benefits');
- if(benefits)benefits.innerHTML='<div class="step-list">'+[
- 'Technical SEO reviews and saved reports',
- 'Private website projects and recommendations',
- 'Approval-first action plans and draft reviews',
+ const capabilities=plan.capabilities||{};
+ const included=[
+ capabilities.technicalAudits?'Technical SEO audits and saved reports':'SEO audit access',
+ capabilities.growthPlans?'AI-generated Growth Plans and prioritized recommendations':'Growth Plans available on an eligible upgrade',
+ capabilities.contentDrafts?'AI-assisted SEO drafts for owner review':'SEO draft preparation available on an eligible upgrade',
+ capabilities.approvalBasedImplementation?'Owner-approved implementation planning':'Approval-based planning available on an eligible upgrade',
  limits.monitoring?'Recurring technical monitoring ('+(limits.monitoringFrequencyDays||'plan')+' day schedule)':'Monitoring available on an eligible upgrade'
- ].map((v,i)=>'<div class="step"><span class="step-no">✓</span><div><strong>'+escapeHtml(v)+'</strong></div></div>').join('')+'</div>';
+ ];
+ if(benefits)benefits.innerHTML='<div class="step-list">'+included.map(v=>'<div class="step"><span class="step-no">✓</span><div><strong>'+escapeHtml(v)+'</strong></div></div>').join('')+'</div>';
  const steps=$('portal-next-steps');
  if(steps){
  const rows=[
