@@ -10,8 +10,8 @@ const html = fs.readFileSync(path.join(PUBLIC, 'customer-portal.html'), 'utf8');
 const script = fs.readFileSync(path.join(PUBLIC, 'customer-portal.js'), 'utf8');
 
 test('customer portal remains private and excluded from search indexing', () => {
-  assert.match(html, /<meta\\s+name=["']robots["']\\s+content=["'][^"']*noindex/i);
-  assert.match(html, /<meta\\s+name=["']robots["']\\s+content=["'][^"']*nofollow/i);
+  assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i);
+  assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*nofollow/i);
 });
 
 test('customer portal provides a useful service overview and guided progress', () => {
@@ -39,7 +39,7 @@ test('customer portal script parses and uses the authenticated customer SEO APIs
     '/api/customer/billing-portal'
   ]) assert.ok(script.includes(route), 'portal must continue to use ' + route);
   assert.match(script, /updatePortalOverview/);
-  assert.match(script, /portalPlan=d\\.plan/);
+  assert.match(script, /portalPlan=d\.plan/);
 });
 
 test('customer portal has no legacy RankPilot branding', () => {
