@@ -356,7 +356,8 @@ app.get('/lead.html', (req,res) => res.status(404).type('text/plain').send('Not 
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
   const email = normalizeCustomerEmail(req.body?.email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
-  const eligible = (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
+  const eligible = isSeoPilotEmail(email) ||
+    (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
     (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
   if (eligible) {
     const raw = crypto.randomBytes(32).toString('hex');
@@ -388,6 +389,10 @@ app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1
 // This avoids depending on a previously delivered webhook while keeping customer scope strict.
 app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync', 10, 60 * 60 * 1000), async (req,res) => {
   try {
+    if (isSeoPilotEmail(req.customerEmail)) {
+      const entitlement = getCustomerSeoEntitlement(req.customerEmail);
+      return res.set('Cache-Control','no-store').json({ok:true,pilot:true,billing:'no_charge',plan:{id:entitlement.tier.id,name:entitlement.tier.name}});
+    }
     const stripe = getStripeClient();
     if (String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() !== 'test') return res.status(403).json({error:'Subscription recovery is enabled only on the isolated test service.'});
     const customers = await stripe.customers.list({email:req.customerEmail,limit:10});
@@ -429,10 +434,21 @@ function getCustomerSeoSubscription(email) {
       String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
   })[0] || null;
 }
+function isSeoPilotEmail(email) {
+  const mode = String(process.env.STRIPE_MODE || '').trim().toLowerCase();
+  const enabled = String(process.env.SEO_PILOT_ENABLED || '').trim().toLowerCase() === 'true';
+  if (mode !== 'test' || !enabled) return false;
+  const allowed = String(process.env.SEO_PILOT_EMAILS || '').split(',').map(normalizeCustomerEmail).filter(Boolean);
+  return allowed.includes(normalizeCustomerEmail(email));
+}
 function getCustomerSeoEntitlement(email) {
+  if (isSeoPilotEmail(email)) {
+    const tier = getSeoTier({ seoTier: process.env.SEO_PILOT_TIER || 'super_agent' });
+    if (tier) return { subscription: { customerEmail: normalizeCustomerEmail(email), status: 'active', productName: 'SEO Super Agent Internal Pilot', pilot: true }, tier, pilot: true };
+  }
   const subscription = getCustomerSeoSubscription(email);
   const tier = subscription ? getSeoTier(subscription) : null;
-  return subscription && tier ? { subscription, tier } : null;
+  return subscription && tier ? { subscription, tier, pilot: false } : null;
 }
 async function requireSeoEntitlement(email) {
   return Boolean(getCustomerSeoEntitlement(email));
@@ -459,7 +475,7 @@ app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
     const tenant = await customerSeoTenant(req.customerEmail);
     const result = await pool.query('SELECT p.id,p.name,p.website,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_seo_reports r WHERE r.project_id=p.id AND r.customer_id=p.customer_id) AS report_count FROM autorevenue_ai_seo_projects p WHERE p.customer_id=$1 ORDER BY p.created_at DESC',[tenant.id]);
     const entitlement = getCustomerSeoEntitlement(req.customerEmail);
-    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.tier.name,limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays}},projects:result.rows});
+    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':'subscription',limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays}},projects:result.rows});
   } catch(error) { console.error('Customer SEO projects failed:',error.message); res.status(503).json({error:'Customer SEO workspace is temporarily unavailable.'}); }
 });
 app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
