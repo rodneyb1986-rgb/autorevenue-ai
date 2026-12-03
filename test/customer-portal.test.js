@@ -1,0 +1,47 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const PUBLIC = path.join(__dirname, '..', 'public');
+const html = fs.readFileSync(path.join(PUBLIC, 'customer-portal.html'), 'utf8');
+const script = fs.readFileSync(path.join(PUBLIC, 'customer-portal.js'), 'utf8');
+
+test('customer portal remains private and excluded from search indexing', () => {
+  assert.match(html, /<meta\\s+name=["']robots["']\\s+content=["'][^"']*noindex/i);
+  assert.match(html, /<meta\\s+name=["']robots["']\\s+content=["'][^"']*nofollow/i);
+});
+
+test('customer portal provides a useful service overview and guided progress', () => {
+  for (const id of [
+    'portal-sites-count',
+    'portal-reports-count',
+    'portal-findings-count',
+    'portal-actions-count',
+    'portal-plan-name',
+    'portal-plan-benefits',
+    'portal-next-steps',
+    'portal-activity'
+  ]) assert.ok(html.includes('id="' + id + '"'), 'missing customer dashboard element: ' + id);
+  assert.match(html, /Your next steps/);
+  assert.match(html, /Recent activity/);
+  assert.match(html, /Websites, reports & recommendations/);
+});
+
+test('customer portal script parses and uses the authenticated customer SEO APIs', () => {
+  assert.doesNotThrow(() => new vm.Script(script), 'customer-portal.js must be valid JavaScript');
+  for (const route of [
+    '/api/customer/account',
+    '/api/customer/seo/projects',
+    '/api/customer/seo/projects/',
+    '/api/customer/billing-portal'
+  ]) assert.ok(script.includes(route), 'portal must continue to use ' + route);
+  assert.match(script, /updatePortalOverview/);
+  assert.match(script, /portalPlan=d\\.plan/);
+});
+
+test('customer portal has no legacy RankPilot branding', () => {
+  assert.doesNotMatch(html + script, /rankpilot/i);
+});
