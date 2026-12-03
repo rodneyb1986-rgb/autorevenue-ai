@@ -56,7 +56,7 @@ test('customer portal renders plan benefits from server-provided tier capabiliti
 
 test('customer portal uses real section tabs instead of one long anchor page', () => {
   for (const id of ['portal-overview','seo-workspace','portal-service','portal-billing']) {
-    assert.match(html, new RegExp('id=["\\']' + id + '["\\'][^>]*role=["\\']tabpanel'));
+    assert.match(html, new RegExp('id="' + id + '"[^>]*role="tabpanel"'));
   }
   assert.match(html, /data-portal-tab=["']seo-workspace["']/);
   assert.match(script, /function activatePortalTab/);
