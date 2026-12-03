@@ -240,3 +240,31 @@ footer{padding:30px 0 14px;color:#8295b1}
 .login-intro-link{display:inline-block;margin-top:5px;color:var(--cyan);font-weight:750;text-decoration:none}
 .login-intro-link:hover{text-decoration:underline}
 @media(max-width:650px){.login-intro{padding:20px}.login-intro-grid{grid-template-columns:1fr}}
+
+
+/* Clearer workspace navigation: grouped modules and mobile-friendly menu */
+.sidebar nav[aria-label="Workspace navigation"]{display:grid;gap:7px;align-content:start}
+.nav-group-label{padding:8px 10px 2px;color:#7187a5;font-size:9px;font-weight:850;letter-spacing:1.5px}
+.nav-group-label-lower{margin-top:8px;border-top:1px solid #243650;padding-top:14px}
+.nav-group{min-width:0;border:1px solid #243650;border-radius:11px;background:#0e1a2c;overflow:hidden}
+.nav-group>summary{display:flex;align-items:center;gap:10px;padding:11px 12px;list-style:none;cursor:pointer;color:#d8e6f8;font-size:12px;font-weight:750}
+.nav-group>summary::-webkit-details-marker{display:none}
+.nav-group>summary:hover,.nav-group[open]>summary{background:#172840}
+.nav-group-icon{width:18px;text-align:center;color:var(--cyan);font-size:15px}
+.nav-chevron{margin-left:auto;color:#8fa6c3;transition:transform .18s ease}
+.nav-group[open] .nav-chevron{transform:rotate(180deg)}
+.nav-group-items{display:grid;gap:3px;padding:3px 6px 7px}
+.nav-group-items .nav{padding:9px 10px;font-size:12px;border-radius:8px}
+.nav-group-items .nav.active{background:#203b56}
+.nav-group:has(.nav.active){border-color:#42617e}
+.sidebar nav[aria-label="Workspace navigation"]>.nav{font-size:12px}
+@media(max-width:740px){
+ .sidebar nav[aria-label="Workspace navigation"]{display:grid;grid-template-columns:1fr 1fr;gap:7px;max-height:42vh;overflow-y:auto;overflow-x:hidden;padding:2px 0 5px}
+ .sidebar nav[aria-label="Workspace navigation"]>.nav-group-label{grid-column:1/-1}
+ .sidebar nav[aria-label="Workspace navigation"]>.nav{min-width:0;padding:10px;font-size:11px}
+ .sidebar nav[aria-label="Workspace navigation"]>.nav-group{min-width:0}
+ .nav-group>summary{padding:10px;font-size:11px}
+ .nav-group-items .nav{white-space:normal;padding:9px 8px;font-size:11px}
+ .nav-group-label-lower{margin-top:3px}
+ .sidebar-foot{align-items:center;gap:10px;flex-wrap:wrap}
+}
