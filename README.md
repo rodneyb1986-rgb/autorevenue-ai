@@ -2,6 +2,15 @@
 
 Approval-first revenue operations workspace. This branch is an isolated test build; it does not change main.
 
+## SEO Super Agent documentation
+
+- [SEO Super Agent User Manual](docs/SEO_SUPER_AGENT_USER_MANUAL.md)
+- [Technical SEO Agent Standard](docs/SEO_AGENT_STANDARD.md)
+- [SEO Integrations Setup](docs/SEO_INTEGRATIONS_SETUP.md)
+- [SEO Service Product Architecture](docs/SEO_SERVICE_PRODUCT_ARCHITECTURE.md)
+
+The user manual describes current test-build workflows and explicitly identifies capabilities that still require verification before customer launch.
+
 ## Deploy to a separate Render test service
 
 - Build command: npm install
@@ -42,7 +51,6 @@ External integrations and actual posting/affiliate transactions are not enabled 
 - AI endpoints fail closed with HTTP 503 when PostgreSQL is unavailable, because an in-memory counter cannot safely enforce a durable shared limit.
 - This is a request-count ceiling, not a guaranteed dollar-denominated cost ceiling. Token-level and dollar-budget enforcement remains a later control.
 - Run `npm test` to execute the built-in Node.js test suite.
-
 
 ## 2.1 hardening changes
 
