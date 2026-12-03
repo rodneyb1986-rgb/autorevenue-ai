@@ -23,6 +23,7 @@ function updatePortalOverview(){
  capabilities.growthPlans?'AI-generated Growth Plans and prioritized recommendations':'Growth Plans available on an eligible upgrade',
  capabilities.contentDrafts?'AI-assisted SEO drafts for owner review':'SEO draft preparation available on an eligible upgrade',
  capabilities.approvalBasedImplementation?'Owner-approved implementation planning':'Approval-based planning available on an eligible upgrade',
+ capabilities.automatedExecution?'Automated publishing enabled':'Publishing and website changes are not automated; deployment requires a separate approval',
  limits.monitoring?'Recurring technical monitoring ('+(limits.monitoringFrequencyDays||'plan')+' day schedule)':'Monitoring available on an eligible upgrade'
  ];
  if(benefits)benefits.innerHTML='<div class="step-list">'+included.map(v=>'<div class="step"><span class="step-no">✓</span><div><strong>'+escapeHtml(v)+'</strong></div></div>').join('')+'</div>';
