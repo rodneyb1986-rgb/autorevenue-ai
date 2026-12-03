@@ -12,6 +12,19 @@ test('defines three ordered SEO service tiers with increasing workspace limits',
   assert.ok(SEO_TIERS.growth.auditsPerMonth < SEO_TIERS.super_agent.auditsPerMonth);
 });
 
+test('tier capabilities match the customer SEO workflows actually available', () => {
+  assert.equal(SEO_TIERS.intelligence.capabilities.growthPlans, false);
+  assert.equal(SEO_TIERS.intelligence.capabilities.contentDrafts, false);
+  assert.equal(SEO_TIERS.growth.capabilities.growthPlans, true);
+  assert.equal(SEO_TIERS.growth.capabilities.contentDrafts, true);
+  assert.equal(SEO_TIERS.super_agent.capabilities.growthPlans, true);
+  assert.equal(SEO_TIERS.super_agent.capabilities.contentDrafts, true);
+  for (const id of ['intelligence', 'growth', 'super_agent']) {
+    assert.equal(SEO_TIERS[id].capabilities.automatedExecution, false);
+    assert.equal(SEO_TIERS[id].capabilities.approvalBasedImplementation, false);
+  }
+});
+
 test('normalizes public tier labels safely', () => {
   assert.equal(normalizeSeoTier('SEO Intelligence'), 'intelligence');
   assert.equal(normalizeSeoTier('SEO Growth'), 'growth');
