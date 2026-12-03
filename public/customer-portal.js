@@ -8,7 +8,7 @@ function updatePortalOverview(){
  set('portal-findings-count',portalMetrics.findings);
  set('portal-actions-count',portalMetrics.actions);
  const plan=portalPlan||{};
- set('portal-plan-name',plan.name||'Your SEO service');
+ set('portal-plan-name',(plan.name||'Your SEO service')+(plan.pilot?' · Internal pilot — no charge':''));
  const limits=plan.limits||{};
  const projectLimit=Number(limits.maxProjects)||0;
  const auditLimit=Number(limits.auditsPerMonth)||0;
