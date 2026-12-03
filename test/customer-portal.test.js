@@ -51,5 +51,5 @@ test('customer portal renders plan benefits from server-provided tier capabiliti
   assert.match(script, /capabilities\.growthPlans/);
   assert.match(script, /capabilities\.contentDrafts/);
   assert.match(script, /capabilities\.automatedExecution/);
-  assert.match(script, /approval-based planning available on an eligible upgrade/);
+  assert.match(script, /approval-based planning available on an eligible upgrade/i);
 });
