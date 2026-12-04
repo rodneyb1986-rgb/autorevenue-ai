@@ -129,3 +129,22 @@ test('broken internal link diagnostics do not flag successful or uncrawled targe
   ]);
   assert.deepEqual(findings, []);
 });
+
+\ntest('audit health score is deterministic, severity-weighted, and discloses limited coverage', () => {
+  const { scoreAudit } = require('../lib/seo-crawler');
+  const pages = [{ url: 'https://example.com/' }, { url: 'https://example.com/about' }];
+  const issues = [
+    { severity: 'High', code: 'missing_title', url: 'https://example.com/' },
+    { severity: 'High', code: 'missing_title', url: 'https://example.com/' },
+    { severity: 'Medium', code: 'missing_h1', url: 'https://example.com/about' }
+  ];
+  const result = scoreAudit(pages, issues, { sitemapPagesCrawled: 2 });
+  assert.equal(result.uniqueFindings, 2);
+  assert.equal(result.severity.High, 1);
+  assert.equal(result.severity.Medium, 1);
+  assert.equal(result.value, 81);
+  assert.equal(result.confidence, 'Limited');
+  assert.match(result.methodology, /not a Google ranking score/);
+  const onePage = scoreAudit([pages[0]], issues.slice(0, 1), {});
+  assert.match(onePage.coverageWarning, /Only one page/);
+});
