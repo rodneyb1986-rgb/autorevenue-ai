@@ -88,8 +88,8 @@ async function loadSeoIntegrations(){
   $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
   $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
-  if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
   if(g.oauthConnected){
+   await loadSearchConsoleProperties(g.siteUrl||'');
    try{
     const saved=await api('/api/seo/reports');
     const host=seoSearchConsoleHost(g.siteUrl||$('#seo-gsc-property').value);
@@ -100,6 +100,28 @@ async function loadSeoIntegrations(){
   }else $('#seo-gsc-result').innerHTML='<div class="empty">Connect Google Search Console, then fetch a report to view clicks, impressions, CTR and query/page data.</div>';
  }catch(error){$('#seo-gsc-connection').textContent=error.message}
 }
+async function loadSearchConsoleProperties(preferred=''){
+ const button=$('#seo-gsc-load-properties'),select=$('#seo-gsc-property'),status=$('#seo-gsc-property-status');
+ if(!button||!select||!status)return;
+ button.disabled=true;status.textContent='Loading properties available to this Google account…';
+ try{
+  const data=await api('/api/seo/search-console/properties');
+  const properties=Array.isArray(data.properties)?data.properties:[];
+  select.innerHTML='<option value="">Choose a Search Console property</option>'+properties.map(p=>'<option value="'+esc(p.siteUrl)+'">'+esc(p.siteUrl)+' · '+esc(p.permissionLevel)+'</option>').join('');
+  const desired=preferred||data.selectedProperty||'';
+  if(desired&&properties.some(p=>p.siteUrl===desired))select.value=desired;
+  else if(properties.length===1)select.value=properties[0].siteUrl;
+  if(!properties.length){
+   status.textContent='Google authorization works, but this account has no Search Console properties available. Add this Google account as a user of the Hayspear property, then reload.';
+  }else{
+   status.textContent='Found '+properties.length+' accessible propert'+(properties.length===1?'y':'ies')+'. Select the exact Hayspear property before fetching a report.';
+  }
+ }catch(error){
+  status.textContent=error.message;
+  select.innerHTML='<option value="">Could not load properties</option>';
+ }finally{button.disabled=false}
+}
+$('#seo-gsc-load-properties').addEventListener('click',()=>loadSearchConsoleProperties());
 $('#seo-google-connect').addEventListener('click',async()=>{
  const button=$('#seo-google-connect'),status=$('#seo-google-connect-status');
  button.disabled=true;status.textContent='Opening Google authorization…';
