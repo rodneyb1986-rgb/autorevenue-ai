@@ -25,6 +25,17 @@ test('technical SEO parser flags noindex, missing H1, and invalid JSON-LD', () =
   assert.ok(codes.includes('invalid_jsonld'));
 });
 
+test('sitemap discovery recognizes BigCommerce Stencil and XML sitemap index paths', () => {
+  const { isSitemapLocation } = require('../lib/seo-crawler');
+  const origin = 'https://hayspear.com';
+  assert.equal(isSitemapLocation('https://hayspear.com/xmlsitemap.php', origin), true);
+  assert.equal(isSitemapLocation('https://hayspear.com/xmlsitemap.php?type=products&page=1', origin), true);
+  assert.equal(isSitemapLocation('https://hayspear.com/sitemap.xml', origin), true);
+  assert.equal(isSitemapLocation('https://hayspear.com/sitemap_index.xml', origin), true);
+  assert.equal(isSitemapLocation('https://hayspear.com/product/widget', origin), false);
+  assert.equal(isSitemapLocation('https://other.example/xmlsitemap.php', origin), false);
+});
+
 test('robots.txt parser selects the most specific matching user-agent groups', () => {
   const { parseRobotsRules } = require('../lib/seo-crawler');
   const rules = parseRobotsRules('User-agent: *\nDisallow: /private\n\nUser-agent: AutoRevenueSEOAudit\nAllow: /private/public\nDisallow: /secret');
