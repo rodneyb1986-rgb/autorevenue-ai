@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>AutoRevenue AI · SEO Agent Guide</title>
+<meta name="description" content="How to use the AutoRevenue AI SEO Super Agent customer workspace.">
+<style>
+:root{color-scheme:dark;--bg:#08111f;--card:#101e32;--line:#263c56;--text:#eaf2fb;--muted:#a7b9ce;--cyan:#71d9e8;--green:#9be1bd}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.65 Inter,system-ui,sans-serif}.wrap{max-width:940px;margin:32px auto;padding:0 18px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}.eyebrow{color:var(--cyan);font-size:11px;font-weight:800;letter-spacing:.14em}h1{font-size:clamp(30px,5vw,44px);line-height:1.1;margin:10px 0}h2{font-size:22px;margin:0 0 10px}h3{font-size:17px;margin:20px 0 6px}p,li{color:var(--muted)}a{color:var(--cyan)}.btn{display:inline-block;border:1px solid var(--line);border-radius:10px;padding:9px 13px;text-decoration:none;color:var(--text);background:#15283d;font-weight:700}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.tile{border:1px solid var(--line);border-radius:12px;padding:14px}.tile strong{display:block;color:var(--text)}.note{border-left:3px solid var(--cyan);padding:10px 14px;background:#0c1a2a;border-radius:0 9px 9px 0;color:var(--muted)}.warn{border-left-color:#e5b86a}ol,ul{padding-left:22px}code{color:var(--green)}footer{padding:20px 0 40px;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body><main class="wrap">
+<div class="top"><div><div class="eyebrow">AUTOREVENUE AI · CUSTOMER HELP</div><h1>SEO Super Agent Guide</h1><p>How to run an evidence-led SEO review, understand the results and turn recommendations into approved work.</p></div><a class="btn" href="/customer-portal.html">← Back to your workspace</a></div>
+<section class="card"><h2>What the agent does</h2><div class="grid">
+<div class="tile"><strong>1 · Crawl & inspect</strong><p>Reviews accessible same-host pages, metadata, headings, indexability signals, structured data, internal links, robots rules and sitemap discovery.</p></div>
+<div class="tile"><strong>2 · Measure</strong><p>Calculates a directional technical-health score and reports crawl coverage. When configured and verified, it adds Search Console and mobile PageSpeed evidence.</p></div>
+<div class="tile"><strong>3 · Plan</strong><p>Uses the saved audit and connected evidence to create prioritized, approval-required SEO actions with rationale, affected URLs, effort and validation checks.</p></div>
+<div class="tile"><strong>4 · Prepare</strong><p>After an action is approved, the agent can prepare a content or metadata draft for review. Preparing a draft does not publish it.</p></div>
+</div></section>
+<section class="card"><h2>Start a full analysis</h2><ol>
+<li>Open <a href="/customer-portal.html">your customer workspace</a> and sign in using the secure email link.</li>
+<li>Choose <b>Websites & reports</b>. Add your website as a project if it is not already listed. Use the canonical public URL, including <code>https://</code>.</li>
+<li>Choose <b>Run full SEO analysis</b>. The agent first crawls the project, then builds a Growth Plan from the saved audit.</li>
+<li>Keep the tab open while progress is shown. The report is saved to the project and can be reopened under Reports.</li>
+<li>Review the executive summary, data gaps, evidence and prioritized actions before approving anything.</li>
+</ol><p class="note">The full analysis is sequential: the Growth Plan depends on a completed technical audit. If the crawl finds no analyzable pages, the agent stops and reports the error rather than inventing findings.</p></section>
+<section class="card"><h2>Understand the measurements</h2>
+<h3>Technical health score</h3><p>The 0–100 score is a directional technical-health heuristic based on unique findings per crawled page, weighted by severity. It is not a Google ranking score, a traffic forecast or a guarantee of SEO results.</p>
+<h3>Confidence and coverage</h3><p>Confidence reflects the size of the assessed sample and sitemap coverage. A one-page crawl is marked limited and explicitly warns that it is not a sitewide result. A crawl that reaches its page limit warns that more pages may remain.</p>
+<h3>Search Console</h3><p>When the test service has a Google connection and a verified property matching the exact project hostname, the audit includes a recent completed reporting window, query/page clicks, impressions, CTR and average position. Average position is a period-level metric, not an exact rank. An unavailable connection or unmatched property is reported as a data gap, not as zero traffic.</p>
+<h3>PageSpeed</h3><p>When the PageSpeed API key is configured on the service, the audit runs a mobile Lighthouse test. Lab scores and metrics are distinct from Chrome UX field data; field data may be unavailable for low-traffic sites.</p></section>
+<section class="card"><h2>Work through a Growth Plan</h2><ol>
+<li>Read each action's priority, confidence, evidence, affected URLs and expected qualitative impact.</li>
+<li>Check that the evidence and proposed steps fit the actual page and business. Supply any owner facts the draft requests.</li>
+<li>Select <b>Approve this action</b> only when you agree to the proposed preparation work.</li>
+<li>Select <b>Prepare SEO draft</b> to generate suggested titles, descriptions, headings or content outlines where relevant.</li>
+<li>Open the saved draft, review every factual claim, and have the site owner or developer implement it through the site's CMS.</li>
+<li>Run another audit after approved changes and compare the same URLs and metrics.</li>
+</ol><p class="note warn">Approval in this customer workspace records permission to prepare the next deliverable. It does not grant permission to publish or change a live website. The current customer workflow does not automatically publish edits to BigCommerce, Wix or another CMS.</p></section>
+<section class="card"><h2>Monitoring and troubleshooting</h2>
+<ul>
+<li><b>No pages crawled:</b> verify the public URL, redirects, server availability, robots.txt and whether the site exposes crawlable HTML pages.</li>
+<li><b>Only one page assessed:</b> check whether internal links and sitemap URLs expose more same-host pages. Review the coverage warning before relying on the score.</li>
+<li><b>Search Console unavailable:</b> the service needs a Google connection with read-only Search Console access and a verified property matching the project's hostname.</li>
+<li><b>PageSpeed not tested:</b> the test service needs <code>GOOGLE_PAGESPEED_API_KEY</code> configured. A missing API key is not a site failure.</li>
+<li><b>Growth Plan failed:</b> confirm the latest technical audit exists, the account has an eligible Growth or Super Agent entitlement, and AI service configuration and usage budget are available.</li>
+<li><b>Monitoring:</b> enable weekly or monthly technical audits when your plan includes it. Monitoring creates reports; it does not publish changes.</li>
+</ul></section>
+<section class="card"><h2>What the agent will not claim</h2><ul>
+<li>It will not invent search volume, rankings, backlinks, traffic, conversions or competitor performance.</li>
+<li>It will distinguish observed measurements from hypotheses and missing data.</li>
+<li>It will not treat a crawl sample as a complete site audit unless coverage supports that conclusion.</li>
+<li>It will not request indexing for private portal routes or recommend removing access controls.</li>
+<li>It will not publish website changes without a separate, explicit implementation and release approval.</li>
+</ul></section>
+<footer>AutoRevenue AI · SEO Super Agent · Test workspace documentation. Capabilities depend on plan entitlements and integrations configured for the service.</footer>
+</main></body></html>
