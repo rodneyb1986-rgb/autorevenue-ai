@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { commitHtmlMetadata } = require('./lib/seo-repo-executor');
 const { buildSeoStagingProposal } = require('./lib/seo-staging');
-const { googleAccessToken, searchConsoleReport, inspectUrlIndexing, pageSpeedReport } = require('./lib/seo-google');
+const { googleAccessToken, searchConsoleReport, searchConsoleProperties, inspectUrlIndexing, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { buildKeywordResearch } = require('./lib/seo-keyword-research');
 const { buildIndexingDiagnostics } = require('./lib/seo-indexing-diagnostics');
@@ -1466,6 +1466,20 @@ app.get('/api/seo/google/callback',async(req,res)=>{
     await saveState(next);
     res.redirect('/?google_oauth=connected#seo');
   }catch(error){console.error('Google Search Console OAuth callback failed:',error.message);res.status(400).send('Google connection failed: '+String(error.message||'OAuth error').slice(0,250)+'. Return to AutoRevenue AI and try again.');}
+});
+app.get('/api/seo/search-console/properties',requireAuth,limited('seo-search-console-properties',10,60*60*1000),async(req,res)=>{
+  try {
+    let accessToken=null;
+    if(state.googleOAuth?.refreshTokenEncrypted){
+      const refreshToken=decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET);
+      accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+    }
+    const properties=await searchConsoleProperties({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON});
+    res.set('Cache-Control','no-store').json({ok:true,properties,selectedProperty:process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||null});
+  } catch(error) {
+    console.error('Search Console property discovery failed:',error.message);
+    res.status(400).json({error:String(error.message||'Could not load Search Console properties').slice(0,400)});
+  }
 });
 app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
   const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
