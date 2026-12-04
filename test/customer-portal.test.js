@@ -73,7 +73,8 @@ test('customer portal exposes a one-click full SEO analysis workflow', () => {
   assert.match(script, /No website changes have been applied/);
 });
 
-\ntest('customer SEO audit enriches reports only with verified same-host Google evidence', () => {
+
+test('customer SEO audit enriches reports only with verified same-host Google evidence', () => {
   assert.match(server, /audit\.integrations=\{searchConsole:/);
   assert.match(server, /properties\.find\(item=>/);
   assert.match(server, /host===projectHost/);
