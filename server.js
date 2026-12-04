@@ -521,13 +521,19 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
         let accessToken=null;
         if(state.googleOAuth?.refreshTokenEncrypted) accessToken=await refreshAccessToken({refreshToken:decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
         const properties=await searchConsoleProperties({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON});
-        const matching=properties.find(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase():new URL(value).hostname.toLowerCase();return host===projectHost;}catch{return false;}});
+        const projectProtocol=new URL(owned.rows[0].website).protocol;
+        const matchingProperties=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase():new URL(value).hostname.toLowerCase();return host===projectHost;}catch{return false;}});
+        // Prefer a domain property, then the project's canonical scheme. Never silently
+        // select an HTTP URL-prefix property for an HTTPS-canonical website.
+        const matching=matchingProperties.find(item=>String(item.siteUrl||'').startsWith('sc-domain:'))
+          ||matchingProperties.find(item=>{try{return new URL(item.siteUrl).protocol===projectProtocol;}catch{return false;}})
+          ||null;
         if(matching){
           const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
           const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl:matching.siteUrl,startDate,endDate});
           report.keywordOpportunities=buildKeywordOpportunities(report);
-          audit.integrations.searchConsole={available:true,...report};
-        }else audit.integrations.searchConsole={available:false,reason:'Google is connected, but no verified Search Console property matches this project hostname.',propertiesChecked:properties.length};
+          audit.integrations.searchConsole={available:true,...report,propertiesAvailable:matchingProperties.map(item=>item.siteUrl)};
+        }else audit.integrations.searchConsole={available:false,reason:matchingProperties.length?'Only a Search Console property with a different URL scheme is available. The audited site uses '+projectProtocol+'; add or grant access to its HTTPS URL-prefix property or the sc-domain property.':'Google is connected, but no verified Search Console property matches this project hostname.',propertiesChecked:properties.length,matchingHostProperties:matchingProperties.map(item=>item.siteUrl)};
       }catch(error){audit.integrations.searchConsole={available:false,reason:String(error.message||'Search Console lookup failed').slice(0,300)};}
     }
     if(process.env.GOOGLE_PAGESPEED_API_KEY){
