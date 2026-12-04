@@ -130,7 +130,8 @@ test('broken internal link diagnostics do not flag successful or uncrawled targe
   assert.deepEqual(findings, []);
 });
 
-\ntest('audit health score is deterministic, severity-weighted, and discloses limited coverage', () => {
+
+test('audit health score is deterministic, severity-weighted, and discloses limited coverage', () => {
   const { scoreAudit } = require('../lib/seo-crawler');
   const pages = [{ url: 'https://example.com/' }, { url: 'https://example.com/about' }];
   const issues = [
