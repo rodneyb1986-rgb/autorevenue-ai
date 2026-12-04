@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const html = fs.readFileSync(path.join(PUBLIC, 'customer-portal.html'), 'utf8');
 const script = fs.readFileSync(path.join(PUBLIC, 'customer-portal.js'), 'utf8');
+const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
 test('customer portal remains private and excluded from search indexing', () => {
   assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i);
@@ -70,4 +71,15 @@ test('customer portal exposes a one-click full SEO analysis workflow', () => {
   assert.match(script, /\/api\/customer\/seo\/projects\/.*\/audit/);
   assert.match(script, /\/growth-plan/);
   assert.match(script, /No website changes have been applied/);
+});
+
+\ntest('customer SEO audit enriches reports only with verified same-host Google evidence', () => {
+  assert.match(server, /audit\.integrations=\{searchConsole:/);
+  assert.match(server, /properties\.find\(item=>/);
+  assert.match(server, /host===projectHost/);
+  assert.match(server, /PageSpeed Insights was not run/);
+  assert.match(server, /integrations:\{/);
+  assert.match(script, /Search Console clicks/);
+  assert.match(script, /Mobile PageSpeed/);
+  assert.match(script, /Lighthouse lab score/);
 });
