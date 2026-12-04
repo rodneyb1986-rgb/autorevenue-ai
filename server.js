@@ -511,6 +511,29 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     const usage=await pool.query("SELECT count(*)::int AS total FROM autorevenue_ai_seo_reports WHERE customer_id=$1 AND report_type='technical_audit' AND created_at >= date_trunc('month',now())",[tenant.id]);
     if(usage.rows[0].total>=entitlement.tier.auditsPerMonth)return res.status(403).json({error:'Your '+entitlement.tier.name+' plan includes '+entitlement.tier.auditsPerMonth+' technical audits per month. Your limit will reset next month.'});
     const audit=await crawlWebsite(owned.rows[0].website);
+    // Best-effort first-party enrichment, scoped to this project's exact hostname.
+    // Missing integrations never block the technical audit or masquerade as zero data.
+    const projectHost=new URL(owned.rows[0].website).hostname.toLowerCase();
+    audit.integrations={searchConsole:{available:false,reason:'Google Search Console is not connected or no matching verified property is available.'},pageSpeed:{available:false,reason:'PageSpeed Insights was not run; configure GOOGLE_PAGESPEED_API_KEY to enable automatic mobile lab testing.'}};
+    const gscConfigured=Boolean(state.googleOAuth?.refreshTokenEncrypted||process.env.GOOGLE_SERVICE_ACCOUNT_JSON||process.env.GCP_WORKLOAD_IDENTITY_PROVIDER);
+    if(gscConfigured){
+      try{
+        let accessToken=null;
+        if(state.googleOAuth?.refreshTokenEncrypted) accessToken=await refreshAccessToken({refreshToken:decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+        const properties=await searchConsoleProperties({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON});
+        const matching=properties.find(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase():new URL(value).hostname.toLowerCase();return host===projectHost;}catch{return false;}});
+        if(matching){
+          const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
+          const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl:matching.siteUrl,startDate,endDate});
+          report.keywordOpportunities=buildKeywordOpportunities(report);
+          audit.integrations.searchConsole={available:true,...report};
+        }else audit.integrations.searchConsole={available:false,reason:'Google is connected, but no verified Search Console property matches this project hostname.',propertiesChecked:properties.length};
+      }catch(error){audit.integrations.searchConsole={available:false,reason:String(error.message||'Search Console lookup failed').slice(0,300)};}
+    }
+    if(process.env.GOOGLE_PAGESPEED_API_KEY){
+      try{audit.integrations.pageSpeed={available:true,...await pageSpeedReport({url:owned.rows[0].website,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})};}
+      catch(error){audit.integrations.pageSpeed={available:false,reason:String(error.message||'PageSpeed Insights failed').slice(0,300)};}
+    }
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'technical_audit',audit]);
     res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
   } catch(error) { console.error('Customer SEO audit failed:',error.message); res.status(400).json({error:'The audit could not be completed. Check the website URL and retry.'}); }
@@ -536,9 +559,13 @@ app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited(
     const audit=auditRow.payload||{};
     const evidence={website:project.website,projectName:project.name,auditDate:auditRow.created_at,pagesCrawled:Number(audit.pagesCrawled||0),coverageNote:String(audit.coverageNote||'Limited crawl sample'),
       pages:(Array.isArray(audit.pages)?audit.pages:[]).slice(0,15).map(p=>({url:String(p.url||''),status:p.status??null,title:String(p.title||''),description:String(p.description||p.metaDescription||''),h1:Array.isArray(p.h1)?p.h1.slice(0,5):p.h1?[String(p.h1)]:[],canonical:String(p.canonical||''),robots:String(p.robots||''),issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,12).map(x=>({severity:x.severity,code:x.code,message:String(x.message||'')}))})),
-      findings:(Array.isArray(audit.issues)?audit.issues:[]).slice(0,50).map(x=>({severity:x.severity,code:x.code,message:String(x.message||''),url:x.url||null}))};
+      findings:(Array.isArray(audit.issues)?audit.issues:[]).slice(0,50).map(x=>({severity:x.severity,code:x.code,message:String(x.message||''),url:x.url||null})),
+      integrations:{
+        searchConsole:audit.integrations?.searchConsole?.available?{siteUrl:audit.integrations.searchConsole.siteUrl,startDate:audit.integrations.searchConsole.startDate,endDate:audit.integrations.searchConsole.endDate,clicks:audit.integrations.searchConsole.clicks,impressions:audit.integrations.searchConsole.impressions,ctr:audit.integrations.searchConsole.ctr,averagePosition:audit.integrations.searchConsole.averagePosition,queryRows:(audit.integrations.searchConsole.queryRows||[]).slice(0,50),pageRows:(audit.integrations.searchConsole.pageRows||[]).slice(0,50),keywordOpportunities:(audit.integrations.searchConsole.keywordOpportunities||[]).slice(0,30),note:audit.integrations.searchConsole.note}:{available:false,reason:audit.integrations?.searchConsole?.reason||'No verified Search Console data was available.'},
+        pageSpeed:audit.integrations?.pageSpeed?.available?{url:audit.integrations.pageSpeed.url,scores:audit.integrations.pageSpeed.scores,labMetrics:audit.integrations.pageSpeed.labMetrics,fieldData:audit.integrations.pageSpeed.fieldData,opportunities:(audit.integrations.pageSpeed.opportunities||[]).slice(0,8),note:audit.integrations.pageSpeed.note}:{available:false,reason:audit.integrations?.pageSpeed?.reason||'No PageSpeed report was available.'}
+      }};
     const system='You are a senior SEO strategist. Use only supplied technical audit evidence. Do not invent rankings, search volume, traffic, backlinks, conversions, competitors or business facts. Separate observations, hypotheses and data gaps. Prioritize practical ethical improvements. Every action is advisory and requires customer approval. Return valid JSON only.';
-    const prompt='Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. Audit evidence:\n'+JSON.stringify(evidence);
+    const prompt='Create a practical SEO Growth Plan from this audit and connected Google evidence. When Search Console data is available, prioritize measured query/page opportunities using supplied clicks, impressions, CTR and average position; average position is a period-level metric, not an exact rank. When PageSpeed is available, distinguish Lighthouse lab scores from Chrome UX field data and use only supplied findings. If an integration is unavailable, list it as a data gap and do not infer zero traffic or poor performance. Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. Audit evidence:\n'+JSON.stringify(evidence);
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const limit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);if(!Number.isSafeInteger(limit)||limit<1)throw new Error('Invalid AI output token limit.');
     const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:Math.min(4500,limit)});
