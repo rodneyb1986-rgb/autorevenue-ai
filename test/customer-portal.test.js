@@ -9,6 +9,7 @@ const PUBLIC = path.join(__dirname, '..', 'public');
 const html = fs.readFileSync(path.join(PUBLIC, 'customer-portal.html'), 'utf8');
 const script = fs.readFileSync(path.join(PUBLIC, 'customer-portal.js'), 'utf8');
 const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+const guide = fs.readFileSync(path.join(PUBLIC, 'seo-agent-guide.html'), 'utf8');
 
 test('customer portal remains private and excluded from search indexing', () => {
   assert.match(html, /<meta\s+name=["']robots["']\s+content=["'][^"']*noindex/i);
@@ -83,4 +84,13 @@ test('customer SEO audit enriches reports only with verified same-host Google ev
   assert.match(script, /Search Console clicks/);
   assert.match(script, /Mobile PageSpeed/);
   assert.match(script, /Lighthouse lab score/);
+});
+
+test('SEO Super Agent guide is linked from the portal and explains evidence and approval boundaries', () => {
+  assert.match(html, /href=["']\/seo-agent-guide\.html["']/);
+  assert.match(guide, /Technical health score/);
+  assert.match(guide, /Search Console/);
+  assert.match(guide, /PageSpeed/);
+  assert.match(guide, /does not automatically publish/i);
+  assert.match(guide, /coverage/i);
 });
