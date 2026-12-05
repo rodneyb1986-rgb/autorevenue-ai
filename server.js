@@ -776,7 +776,17 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     action.draft=draft;action.status='draft_prepared';action.implementationStatus='Draft prepared for owner review; no website changes applied';
     await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
     res.set('Cache-Control','no-store').status(201).json({ok:true,draft,action});
-  }catch(error){console.error('Customer SEO action draft failed:',{trace,message:error.message});res.status(/budget|limit/i.test(error.message)?429:400).json({error:'Could not prepare the SEO draft. Check the source audit and try again.'});}
+  }catch(error){
+    const message=String(error?.message||'');
+    console.error('Customer SEO action draft failed:',{trace,message});
+    if(/insufficient_quota|no credits remaining|billing.*(disabled|inactive|credit)|credit.*(exhausted|remaining)/i.test(message)){
+      return res.status(503).json({error:'OpenAI API billing has no available credits. Add API credits or enable billing for the API account, then retry. No website changes were made.'});
+    }
+    if(/rate limit|too many requests/i.test(message)){
+      return res.status(429).json({error:'OpenAI is rate-limiting draft generation. Wait briefly and retry. No website changes were made.'});
+    }
+    res.status(/budget|limit/i.test(message)?429:400).json({error:'Could not prepare the SEO draft. Check the source audit and try again.'});
+  }
 });
 app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-plan', customerSession, limited('customer-seo-implementation-plan',20,60*60*1000), async (req,res) => {
   try {
