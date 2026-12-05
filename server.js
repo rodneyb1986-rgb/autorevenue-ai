@@ -32,7 +32,7 @@ let requestCount = 0;
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
+  agentConversations: [], agentLearning: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -134,7 +134,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'clientIntakeInvites', 'clientIntakes', 'activity'];
+const STATE_LISTS = ['agentConversations', 'agentLearning', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'clientIntakeInvites', 'clientIntakes', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -1447,13 +1447,80 @@ app.get('/api/state/export', requireAuth, (req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="autorevenue-ai-backup-' + stamp + '.json"');
   res.send(JSON.stringify(state, null, 2));
 });
+
+app.get('/api/agent/chat/history', requireAuth, (req, res) => {
+  const conversation = (state.agentConversations || []).find(x => x.owner === req.sessionToken);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, conversation: conversation ? { id: conversation.id, messages: conversation.messages || [] } : null,
+    learning: (state.agentLearning || []).slice(0, 12).map(x => ({ type: x.type, note: x.note, createdAt: x.createdAt })) });
+});
+app.post('/api/agent/chat', requireAuth, limited('agent-chat', 30, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
+  try {
+    const message = String(req.body?.message || '').trim().slice(0, 4000);
+    if (!message) return res.status(400).json({ error: 'Type a message first.' });
+    if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) return res.status(503).json({ error: 'The conversational agent is not configured. Check the AI settings.' });
+    const next = structuredClone(state);
+    next.agentConversations = Array.isArray(next.agentConversations) ? next.agentConversations : [];
+    next.agentLearning = Array.isArray(next.agentLearning) ? next.agentLearning : [];
+    let conversation = next.agentConversations.find(x => x.owner === req.sessionToken);
+    if (!conversation) {
+      conversation = { id: crypto.randomUUID(), owner: req.sessionToken, messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      next.agentConversations.unshift(conversation);
+    }
+    const context = {
+      settings: next.settings,
+      recentTasks: (next.agentTasks || []).slice(0, 12).map(x => ({ title: x.title, status: x.status, priority: x.priority, category: x.category })),
+      recentAudits: (next.seoAudits || []).slice(0, 3).map(x => ({ target: x.target, createdAt: x.createdAt, pageCount: x.pages?.length || 0, summary: x.summary, findings: (x.findings || []).slice(0, 12) })),
+      searchConsole: (next.seoSearchConsoleReports || []).slice(0, 2).map(x => ({ siteUrl: x.siteUrl, clicks: x.clicks, impressions: x.impressions, ctr: x.ctr, averagePosition: x.averagePosition })),
+      pageSpeed: (next.seoPageSpeedReports || []).slice(0, 2).map(x => ({ url: x.url, scores: x.scores })),
+      campaigns: (next.campaigns || []).slice(0, 8).map(x => ({ name: x.name, status: x.status, channel: x.channel })),
+      recentLearning: next.agentLearning.slice(0, 10).map(x => ({ type: x.type, note: x.note }))
+    };
+    const history = (conversation.messages || []).slice(-16).map(x => ({ role: x.role, content: String(x.content || '').slice(0, 4000) }));
+    const OpenAI = require('openai');
+    const client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 90000, maxRetries: 0 });
+    const completion = await client.chat.completions.create({
+      model: process.env.OPENAI_MODEL, temperature: 0.35, max_completion_tokens: Math.min(1800, Number(process.env.AI_MAX_OUTPUT_TOKENS || 5000)),
+      messages: [
+        { role: 'system', content: 'You are AutoRevenue AI, a capable conversational business and SEO operations agent. Speak naturally and directly, like a helpful expert assistant. Use the supplied workspace context; distinguish verified facts from assumptions and say when data is missing. Ask one focused follow-up only when essential. Explain practical next steps. You may analyze, plan, research from supplied data, and draft internal work. Never claim to have executed an action unless a connected tool actually did it. Do not claim rankings, traffic gains, or revenue without measured evidence. Publishing, customer contact, spending, purchases, and external changes require explicit approval. You can recommend improvements to your own workflows, but never change your code, permissions, or safety rules yourself. Workspace context JSON: ' + JSON.stringify(context) },
+        ...history,
+        { role: 'user', content: message }
+      ]
+    });
+    await recordAIUsage(completion, 'Conversational Agent Chat');
+    const reply = String(completion.choices?.[0]?.message?.content || '').trim();
+    if (!reply) throw new Error('The AI returned an empty response.');
+    const now = new Date().toISOString();
+    conversation.messages.push({ role: 'user', content: message, createdAt: now }, { role: 'assistant', content: reply, createdAt: now });
+    conversation.messages = conversation.messages.slice(-40);
+    conversation.updatedAt = now;
+    await saveState(next);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, conversationId: conversation.id, reply, messages: conversation.messages });
+  } catch (error) {
+    console.error('Conversational agent failed:', error.message);
+    res.status(502).json({ error: error.message || 'The agent could not respond. Try again shortly.' });
+  }
+});
+app.post('/api/agent/chat/feedback', requireAuth, limited('agent-chat-feedback', 40, 60 * 60 * 1000), async (req, res) => {
+  const rating = ['helpful', 'not_helpful'].includes(req.body?.rating) ? req.body.rating : null;
+  const note = String(req.body?.note || '').trim().slice(0, 1000);
+  if (!rating && !note) return res.status(400).json({ error: 'Choose feedback or add a note.' });
+  const next = structuredClone(state);
+  next.agentLearning = Array.isArray(next.agentLearning) ? next.agentLearning : [];
+  next.agentLearning.unshift({ id: crypto.randomUUID(), type: rating || 'correction', rating, note, createdAt: new Date().toISOString() });
+  next.agentLearning = next.agentLearning.slice(0, 200);
+  await saveState(next);
+  res.json({ ok: true, recorded: true });
+});
+
 app.get('/api/state', requireAuth, (req, res) => res.json(state));
 app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
   try {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ error: 'Invalid workspace data.' });
     const incoming = cleanState(req.body);
     // Browser state saves must never overwrite records owned by server-side workflows.
-    const serverOwned = ['automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports'];
+    const serverOwned = ['agentConversations', 'agentLearning', 'automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports'];
     for (const key of serverOwned) incoming[key] = state[key];
     incoming.googleOAuth = state.googleOAuth;
     await saveState(incoming); res.json({ ok: true, updatedAt: new Date().toISOString() });
