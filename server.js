@@ -863,7 +863,10 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     }
     const site=new URL(owned.rows[0].website);
     if(!['http:','https:'].includes(site.protocol)) return res.status(400).json({error:'The project website must use HTTP or HTTPS.'});
-    const targets=[...new Set((action.implementationPlan.steps||[]).map(step=>String(step.targetUrl||'').trim()).filter(Boolean))];
+    // Use URLs explicitly approved in the Growth Plan action as a fallback when an AI draft item omitted its target URL.
+    const plannedTargets=(action.implementationPlan.steps||[]).map(step=>String(step.targetUrl||'').trim());
+    const approvedActionTargets=Array.isArray(action.affectedUrls)?action.affectedUrls.map(url=>String(url||'').trim()):[];
+    const targets=[...new Set([...plannedTargets,...approvedActionTargets].filter(Boolean))];
     const safeTargets=[];
     for(const raw of targets) {
       let url;
@@ -873,7 +876,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
         safeTargets.push(url.toString());
       }
     }
-    if(safeTargets.length<2) return res.status(409).json({error:'The approved plan must contain at least two valid same-site page URLs to compare.'});
+    if(safeTargets.length<2) return res.status(409).json({error:'This approved Growth Plan action contains fewer than two valid same-site page URLs. Edit the action to include at least two audited page URLs, then prepare and approve a new implementation plan.'});
     const crawl=await crawlWebsite(owned.rows[0].website);
     const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
     const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
