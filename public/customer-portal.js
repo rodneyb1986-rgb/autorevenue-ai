@@ -79,7 +79,16 @@ box.querySelectorAll('[data-audit]').forEach(b=>b.addEventListener('click',async
  const progress=message=>{results.innerHTML='<div class="notice" role="status">'+escapeHtml(message)+'</div>';};
  try{
   progress('Step 1 of 2 · Crawling the website and checking technical SEO…');
-  const audit=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/audit',{method:'POST',body:'{}'});
+  const started=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/audit-jobs',{method:'POST',body:'{}'});
+  const deadline=Date.now()+180000;let audit=null;
+  while(Date.now()<deadline){
+   await new Promise(resolve=>setTimeout(resolve,2000));
+   const status=await api('/api/customer/seo/audit-jobs/'+encodeURIComponent(started.jobId));
+   if(status.job?.status==='completed'){audit=status.job.result;break;}
+   if(status.job?.status==='failed')throw new Error(status.job.error||'The background website audit failed.');
+   progress(status.job?.status==='running'?'Step 1 of 2 · Website crawl is running. Collecting pages and technical SEO signals…':'Step 1 of 2 · Audit queued. Preparing the website crawl…');
+  }
+  if(!audit)throw new Error('The website audit is still running after three minutes. Your job remains saved; retry View reports shortly rather than starting another crawl.');
   const pages=Number(audit.report?.audit?.pagesCrawled)||0,findings=Array.isArray(audit.report?.audit?.issues)?audit.report.audit.issues.length:0;const health=audit.report?.audit?.score||null;const integrations=audit.report?.audit?.integrations||{},gsc=integrations.searchConsole?.available?integrations.searchConsole:null,psi=integrations.pageSpeed?.available?integrations.pageSpeed:null;
   if(!pages)throw new Error('The crawl returned no analyzed pages. Check the website URL, robots.txt, sitemap and crawl errors.');
   progress('Step 2 of 2 · '+pages+' pages reviewed and '+findings+' findings recorded. Building your Growth Plan…');
