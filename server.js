@@ -337,6 +337,10 @@ async function customerSession(req, res, next) {
   next();
 }
 app.get('/', (req,res) => res.sendFile(path.join(PUBLIC,'marketing.html')));
+app.use('/admin', (req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
 app.get('/admin', (req,res) => res.sendFile(path.join(PUBLIC,'index.html')));
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
   const email = normalizeCustomerEmail(req.body?.email);
@@ -1765,11 +1769,6 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
     console.error('Public AutoRevenue AI Search Intelligence checkout failed:',error.message);
     res.status(502).json({error:'Secure checkout could not start. Please try again or contact support.'});
   }
-});
-
-app.use('/admin', (req, res, next) => {
-  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  next();
 });
 
 app.get('*', (req, res) => {
