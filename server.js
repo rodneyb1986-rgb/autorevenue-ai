@@ -742,6 +742,38 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   } catch(error) { console.error('Customer SEO action approval failed:',error.message); res.status(503).json({error:'Could not save this approval. Please try again.'}); }
 });
 
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/refresh-targets', customerSession, limited('customer-seo-refresh-targets',10,60*60*1000), async (req,res) => {
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
+    if(!pool)return res.status(503).json({error:'Persistent report storage is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount)return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount)return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{},action=(Array.isArray(payload.actions)?payload.actions:[]).find(item=>String(item.actionId)===String(req.params.actionId));
+    if(!action)return res.status(404).json({error:'Growth Plan action not found.'});
+    if(action.status!=='implementation_approved'||!action.implementationPlan?.ownerApprovedAt)return res.status(409).json({error:'This action must have final owner approval before refreshing its audited page targets.'});
+    const auditResult=await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
+    if(!auditResult.rowCount)return res.status(409).json({error:'The source technical audit is unavailable. Run a new audit and Growth Plan.'});
+    const audit=auditResult.rows[0].payload||{},site=new URL(owned.rows[0].website);
+    const candidates=(Array.isArray(audit.pages)?audit.pages:[]).map(page=>String(page.url||'').trim()).filter(raw=>{
+      try{const u=new URL(raw);return ['http:','https:'].includes(u.protocol)&&u.origin===site.origin&&!u.username&&!u.password;}catch{return false;}
+    });
+    const preferred=Array.isArray(action.affectedUrls)?action.affectedUrls:[];
+    const targets=[...new Set([...preferred,...candidates])].slice(0,8);
+    if(targets.length<2)return res.status(409).json({error:'The latest technical audit contains fewer than two valid same-site page URLs. Run a deeper audit that discovers at least two pages first.'});
+    action.affectedUrls=targets;
+    delete action.draft;
+    delete action.implementationPlan;
+    action.status='approved';
+    action.implementationStatus='Audited page targets refreshed; prepare a new draft and implementation plan for owner review.';
+    await pool.query('UPDATE autorevenue_ai_seo_reports SET payload=$1 WHERE id=$2 AND project_id=$3 AND customer_id=$4',[payload,found.rows[0].id,req.params.id,tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,action:{actionId:action.actionId,status:action.status,affectedUrls:action.affectedUrls},message:'Targets refreshed from the saved technical audit. Previous draft and implementation plan were cleared; a new plan requires review and approval.'});
+  }catch(error){console.error('Customer SEO target refresh failed:',error.message);res.status(503).json({error:'Could not refresh audited page targets.'});}
+});
+
 app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/draft', customerSession, limited('customer-seo-action-draft',10,60*60*1000), aiDailyBudget, async (req,res) => {
   const trace=crypto.randomUUID();res.setHeader('X-AutoRevenue-Trace',trace);
   try {
