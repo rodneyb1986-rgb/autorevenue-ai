@@ -488,7 +488,7 @@ app.get('/api/customer/seo/hayspear/connection', customerSession, limited('custo
       [tenant.id]
     );
     if (!owned.rowCount) return res.status(404).json({error:'Add the Hayspear.com website project before checking its catalog connection.'});
-    const base = String(process.env.HAYSPEAR_SEO_MANAGER_URL || '').replace(/\\/+$/, '');
+    const base = String(process.env.HAYSPEAR_SEO_MANAGER_URL || '').replace(/\/+$/, '');
     const key = String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY || '');
     if (!base || !key) return res.status(503).json({ok:false,connected:false,error:'Hayspear SEO Manager connection is not configured.'});
     const response = await fetch(base + '/api/bigcommerce/connection-test', {
