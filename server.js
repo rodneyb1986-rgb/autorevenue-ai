@@ -478,6 +478,35 @@ app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
     res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.pilot?'SEO Super Agent Premium Management':entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':'subscription',limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays},capabilities:entitlement.tier.capabilities},projects:result.rows});
   } catch(error) { console.error('Customer SEO projects failed:',error.message); res.status(503).json({error:'Customer SEO workspace is temporarily unavailable.'}); }
 });
+// Read-only Hayspear catalog connection check. Credentials remain server-side.
+app.get('/api/customer/seo/hayspear/connection', customerSession, limited('customer-seo-hayspear-connection',10,60*60*1000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const owned = await pool.query(
+      "SELECT id,website FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",
+      [tenant.id]
+    );
+    if (!owned.rowCount) return res.status(404).json({error:'Add the Hayspear.com website project before checking its catalog connection.'});
+    const base = String(process.env.HAYSPEAR_SEO_MANAGER_URL || '').replace(/\\/+$/, '');
+    const key = String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY || '');
+    if (!base || !key) return res.status(503).json({ok:false,connected:false,error:'Hayspear SEO Manager connection is not configured.'});
+    const response = await fetch(base + '/api/bigcommerce/connection-test', {
+      method:'GET',
+      headers:{'x-admin-key':key,'accept':'application/json'},
+      signal:AbortSignal.timeout(20000)
+    });
+    const data = await response.json().catch(()=>({}));
+    res.set('Cache-Control','no-store');
+    if (!response.ok || data.ok !== true || data.authenticated !== true) {
+      return res.status(502).json({ok:false,connected:false,error:data.error || 'Hayspear catalog authentication has not passed.'});
+    }
+    return res.json({ok:true,connected:true,service:'Hayspear SEO Manager',access:'read-only catalog connection verified',sampleCount:Number(data.sampleCount)||0,writesEnabled:false});
+  } catch(error) {
+    console.error('Hayspear SEO connection check failed:',error.message);
+    return res.status(503).json({ok:false,connected:false,error:'Could not verify the Hayspear catalog connection. Retry after the service is available.'});
+  }
+});
 app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
   const name=String(req.body?.name||'').trim().slice(0,120), website=String(req.body?.website||'').trim().slice(0,2048);
   if(name.length<2||!validCustomerWebsite(website)) return res.status(400).json({error:'Enter a project name and a public http(s) website URL.'});
