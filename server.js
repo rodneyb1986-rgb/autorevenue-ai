@@ -208,6 +208,8 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_projects_customer_idx ON autorevenue_ai_seo_projects(customer_id, created_at DESC)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, report_type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_audit_jobs (id uuid PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, status text NOT NULL CHECK (status IN ('queued','running','completed','failed')), result jsonb, error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_audit_jobs_owner_idx ON autorevenue_ai_seo_audit_jobs(customer_id, project_id, created_at DESC)");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_reports_customer_idx ON autorevenue_ai_seo_reports(customer_id, created_at DESC)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_monitoring (project_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, enabled boolean NOT NULL DEFAULT false, frequency_days integer NOT NULL DEFAULT 7 CHECK (frequency_days IN (7,30)), next_run_at timestamptz, last_run_at timestamptz, last_error text, updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
@@ -598,6 +600,48 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'technical_audit',audit]);
     res.status(201).json({ok:true,report:{id:saved.rows[0].id,createdAt:saved.rows[0].created_at,audit}});
   } catch(error) { console.error('Customer SEO audit failed:',error.message); res.status(400).json({error:'The audit could not be completed. Check the website URL and retry.'}); }
+});
+
+
+app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, limited('customer-seo-audit-job',3,60*60*1000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
+    if (!pool) return res.status(503).json({error:'Persistent storage is required for background SEO audits.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    const usage=await pool.query("SELECT count(*)::int AS total FROM autorevenue_ai_seo_reports WHERE customer_id=$1 AND report_type='technical_audit' AND created_at >= date_trunc('month',now())",[tenant.id]);
+    if(usage.rows[0].total>=entitlement.tier.auditsPerMonth)return res.status(403).json({error:'Your '+entitlement.tier.name+' plan includes '+entitlement.tier.auditsPerMonth+' technical audits per month. Your limit will reset next month.'});
+    const id=crypto.randomUUID();
+    await pool.query("INSERT INTO autorevenue_ai_seo_audit_jobs (id,customer_id,project_id,status) VALUES ($1,$2,$3,'queued')",[id,tenant.id,req.params.id]);
+    const authorization=String(req.headers.authorization||'');
+    setImmediate(async()=>{
+      try{
+        await pool.query("UPDATE autorevenue_ai_seo_audit_jobs SET status='running',updated_at=now() WHERE id=$1",[id]);
+        const response=await fetch('http://127.0.0.1:'+PORT+'/api/customer/seo/projects/'+encodeURIComponent(req.params.id)+'/audit',{
+          method:'POST',headers:{'Content-Type':'application/json',...(authorization?{Authorization:authorization}:{})},body:'{}',signal:AbortSignal.timeout(180000)
+        });
+        const raw=await response.text();let data={};try{data=raw?JSON.parse(raw):{};}catch{}
+        if(!response.ok)throw new Error(data.error||('Audit service returned HTTP '+response.status));
+        await pool.query("UPDATE autorevenue_ai_seo_audit_jobs SET status='completed',result=$2::jsonb,updated_at=now() WHERE id=$1",[id,JSON.stringify(data)]);
+      }catch(error){
+        console.error('Customer SEO background audit failed:',error.message);
+        try{await pool.query("UPDATE autorevenue_ai_seo_audit_jobs SET status='failed',error_message=$2,updated_at=now() WHERE id=$1",[id,String(error.message||'Audit failed').slice(0,400)]);}catch(dbError){console.error('SEO audit job status update failed:',dbError.message);}
+      }
+    });
+    res.status(202).json({ok:true,jobId:id,status:'queued'});
+  }catch(error){console.error('Customer SEO audit job creation failed:',error.message);res.status(503).json({error:'Could not start the SEO audit. Please retry.'});}
+});
+app.get('/api/customer/seo/audit-jobs/:jobId', customerSession, async (req,res) => {
+  try{
+    if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query('SELECT id,status,result,error_message,created_at,updated_at FROM autorevenue_ai_seo_audit_jobs WHERE id=$1 AND customer_id=$2',[req.params.jobId,tenant.id]);
+    if(!result.rowCount)return res.status(404).json({error:'SEO audit job not found.'});
+    const job=result.rows[0];
+    res.json({ok:true,job:{id:job.id,status:job.status,result:job.result||null,error:job.error_message||null,createdAt:job.created_at,updatedAt:job.updated_at}});
+  }catch(error){console.error('Customer SEO audit job status failed:',error.message);res.status(503).json({error:'Could not retrieve audit status.'});}
 });
 
 app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited('customer-seo-growth-plan',3,60*60*1000), aiDailyBudget, async (req,res) => {
