@@ -507,6 +507,32 @@ app.get('/api/customer/seo/hayspear/connection', customerSession, limited('custo
     return res.status(503).json({ok:false,connected:false,error:'Could not verify the Hayspear catalog connection. Retry after the service is available.'});
   }
 });
+// Read-only paginated Hayspear product inventory for the authenticated Hayspear project owner.
+app.get('/api/customer/seo/hayspear/products', customerSession, limited('customer-seo-hayspear-products',30,60*60*1000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const owned = await pool.query(
+      "SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",
+      [tenant.id]
+    );
+    if (!owned.rowCount) return res.status(404).json({error:'Hayspear.com website project not found.'});
+    const page = Math.max(1,Math.min(100000,Number.parseInt(req.query.page,10)||1));
+    const base = String(process.env.HAYSPEAR_SEO_MANAGER_URL||'').replace(/\/+$/,'');
+    const key = String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
+    if (!base || !key) return res.status(503).json({error:'Hayspear catalog service is not configured.'});
+    const response = await fetch(base+'/api/bigcommerce/products?page='+page+'&limit=50',{
+      headers:{'x-admin-key':key,'accept':'application/json'},signal:AbortSignal.timeout(25000)
+    });
+    const data = await response.json().catch(()=>({}));
+    if (!response.ok || data.ok!==true) return res.status(502).json({error:data.error||'Could not retrieve Hayspear product inventory.'});
+    res.set('Cache-Control','no-store');
+    return res.json({ok:true,data:Array.isArray(data.data)?data.data:[],pagination:data.pagination||{currentPage:page,count:0},readOnly:true});
+  } catch(error) {
+    console.error('Hayspear product inventory proxy failed:',error.message);
+    return res.status(503).json({error:'Hayspear product inventory is temporarily unavailable.'});
+  }
+});
 app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
   const name=String(req.body?.name||'').trim().slice(0,120), website=String(req.body?.website||'').trim().slice(0,2048);
   if(name.length<2||!validCustomerWebsite(website)) return res.status(400).json({error:'Enter a project name and a public http(s) website URL.'});
