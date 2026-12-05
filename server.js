@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
@@ -193,6 +194,8 @@ async function initStorage() {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_auto_runs (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('running','completed','failed')), started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, result jsonb, error_message text)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
@@ -1459,9 +1462,35 @@ async function runScheduledAgentCycle(trigger='interval') {
     return {ok:false,error:error.message};
   } finally { scheduledAgentCycleRunning=false; }
 }
+let autoSeoMetadataCycleRunning = false;
+async function runAutoSeoMetadataIfDue(trigger='interval') {
+  if (autoSeoMetadataCycleRunning || !pool || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
+  try { validateProductionConfig(process.env); }
+  catch (error) { return { skipped:true, reason:error.message }; }
+  autoSeoMetadataCycleRunning = true;
+  try {
+    if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) throw new Error('OpenAI is not configured for SEO metadata generation.');
+    const OpenAI = require('openai');
+    const client = createBudgetedOpenAI(OpenAI, { apiKey:process.env.OPENAI_API_KEY });
+    const result = await runAutoSeoMetadataCycle({ db:pool, client, env:process.env });
+    console.log('Automatic SEO metadata cycle finished:', JSON.stringify({ trigger, result }));
+    return result;
+  } catch (error) {
+    console.error('Automatic SEO metadata cycle failed:', error.message);
+    return { ok:false, error:error.message };
+  } finally { autoSeoMetadataCycleRunning = false; }
+}
+app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
+  let configReady = false, reason = null;
+  try { validateProductionConfig(process.env); configReady = Boolean(pool && storageReady && process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL); }
+  catch (error) { reason = error.message; }
+  const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
+  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:['https://autorevenueai.com/','https://autorevenueai.com/seo-services.html'], allowedFields:['titleTag','metaDescription'], lastRun:latest.rows[0]||null, reason });
+});
 function startAgentScheduler() {
   runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
-  const timer=setInterval(()=>runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message)),15*60*1000);
+  runAutoSeoMetadataIfDue('service_start').catch(error=>console.error('Automatic SEO metadata startup error:',error.message));
+  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runAutoSeoMetadataIfDue('15_minute_check').catch(error=>console.error('Automatic SEO metadata interval error:',error.message));},15*60*1000);
   if (typeof timer.unref==='function') timer.unref();
 }
 
