@@ -820,3 +820,40 @@ if (washburnSendButton) washburnSendButton.addEventListener('click', async () =>
   washburnSendButton.disabled = false;
  }
 });
+
+
+const agentChatMessages = $('#agent-chat-messages');
+function renderAgentChat(messages) {
+ if (!agentChatMessages) return;
+ agentChatMessages.innerHTML = (messages || []).map(m => '<div class="agent-chat-message '+(m.role === 'assistant' ? 'assistant' : 'user')+'"><strong>'+ (m.role === 'assistant' ? 'AutoRevenue AI' : 'You') +'</strong><p>'+esc(m.content).replace(/\\n/g,'<br>')+'</p></div>').join('');
+ agentChatMessages.scrollTop = agentChatMessages.scrollHeight;
+}
+async function loadAgentChat() {
+ try { const data = await api('/api/agent/chat/history'); if (data.conversation?.messages?.length) renderAgentChat(data.conversation.messages); }
+ catch (error) { $('#agent-chat-status').textContent = error.message; }
+}
+if ($('#agent-chat-form')) {
+ loadAgentChat();
+ $('#agent-chat-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const input = $('#agent-chat-input'), button = $('#agent-chat-send'), status = $('#agent-chat-status');
+  const message = input.value.trim(); if (!message) return;
+  button.disabled = true; status.textContent = 'Thinking…';
+  const prior = Array.from(agentChatMessages.querySelectorAll('.agent-chat-message')).map(el => ({ role: el.classList.contains('assistant') ? 'assistant' : 'user', content: el.querySelector('p')?.innerText || '' }));
+  renderAgentChat([...prior, { role: 'user', content: message }]);
+  input.value = '';
+  try {
+   const result = await api('/api/agent/chat', { method: 'POST', body: JSON.stringify({ message }) });
+   renderAgentChat(result.messages); status.textContent = 'Reply ready · workspace context included.';
+  } catch (error) { status.textContent = error.message; renderAgentChat([...prior, { role: 'user', content: message }]); input.value = message; }
+  finally { button.disabled = false; input.focus(); }
+ });
+}
+async function sendAgentChatFeedback(rating) {
+ const note = window.prompt(rating === 'helpful' ? 'Optional: what was useful?' : 'What should the agent improve?');
+ if (note === null) return;
+ try { await api('/api/agent/chat/feedback', { method: 'POST', body: JSON.stringify({ rating, note }) }); $('#agent-chat-status').textContent = 'Feedback saved for future recommendations.'; }
+ catch (error) { $('#agent-chat-status').textContent = error.message; }
+}
+if ($('#agent-chat-helpful')) $('#agent-chat-helpful').addEventListener('click', () => sendAgentChatFeedback('helpful'));
+if ($('#agent-chat-not-helpful')) $('#agent-chat-not-helpful').addEventListener('click', () => sendAgentChatFeedback('not_helpful'));
