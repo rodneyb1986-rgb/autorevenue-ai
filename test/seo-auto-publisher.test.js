@@ -7,10 +7,10 @@ const valid = { SEO_AUTO_PUBLISH_METADATA:'true', SEO_GITHUB_REPOSITORY:'rodneyb
 
 test('changes only title and description, preserving the rest of the page', () => {
  const out = patchMetadata(html, { titleTag:'Better title', metaDescription:'A more useful page description.' });
- assert.match(out, /<title>Better title<\\/title>/);
- assert.match(out, /content="A more useful page description\\."/);
+ assert.match(out, /<title>Better title<\/title>/);
+ assert.match(out, /content="A more useful page description\."/);
  assert.match(out, /rel="canonical"/);
- assert.match(out, /<h1>Keep body<\\/h1>/);
+ assert.match(out, /<h1>Keep body<\/h1>/);
 });
 test('escapes HTML entities and rejects markup, excessive lengths, and ambiguous elements', () => {
  assert.match(patchMetadata(html, {titleTag:'A & B',metaDescription:'Plain text'}), /A &amp; B/);
