@@ -845,6 +845,76 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }catch(error){console.error('Customer SEO implementation approval failed:',error.message);res.status(503).json({error:'Could not save final implementation approval.'});}
 });
 
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/validate', customerSession, limited('customer-seo-validation',5,60*60*1000), async (req,res) => {
+  try {
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
+    if(!pool) return res.status(503).json({error:'Persistent report storage is required for validation.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query('SELECT id,name,website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2',[req.params.id,tenant.id]);
+    if(!owned.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const found=await pool.query("SELECT id,payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'",[req.params.reportId,req.params.id,tenant.id]);
+    if(!found.rowCount) return res.status(404).json({error:'Growth Plan not found.'});
+    const payload=found.rows[0].payload||{};
+    const action=(Array.isArray(payload.actions)?payload.actions:[]).find(item=>String(item.actionId)===String(req.params.actionId));
+    if(!action||!action.implementationPlan) return res.status(404).json({error:'Approved implementation plan not found.'});
+    if(action.status!=='implementation_approved'||action.implementationPlan.status!=='approved_for_implementation'||!action.implementationPlan.ownerApprovedAt) {
+      return res.status(409).json({error:'Final owner approval is required before read-only validation can run.'});
+    }
+    const site=new URL(owned.rows[0].website);
+    if(!['http:','https:'].includes(site.protocol)) return res.status(400).json({error:'The project website must use HTTP or HTTPS.'});
+    const targets=[...new Set((action.implementationPlan.steps||[]).map(step=>String(step.targetUrl||'').trim()).filter(Boolean))];
+    const safeTargets=[];
+    for(const raw of targets) {
+      let url;
+      try { url=new URL(raw); } catch { continue; }
+      if(['http:','https:'].includes(url.protocol)&&url.origin===site.origin&&!url.username&&!url.password) {
+        url.hash='';
+        safeTargets.push(url.toString());
+      }
+    }
+    if(safeTargets.length<2) return res.status(409).json({error:'The approved plan must contain at least two valid same-site page URLs to compare.'});
+    const crawl=await crawlWebsite(owned.rows[0].website);
+    const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
+    const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
+    const normalize=value=>String(value||'').trim().replace(/\\s+/g,' ').toLowerCase();
+    const duplicateGroups=(field)=> {
+      const groups=new Map();
+      for(const page of pages) {
+        const value=normalize(page[field]);
+        if(value) groups.set(value,[...(groups.get(value)||[]),page.url]);
+      }
+      return [...groups.values()].filter(urls=>urls.length>1);
+    };
+    const duplicateTitles=duplicateGroups('title');
+    const duplicateDescriptions=duplicateGroups('description');
+    const pageResults=pages.map(page=>({
+      url:page.url,status:page.status,title:page.title||'',description:page.description||'',
+      titlePresent:Boolean(String(page.title||'').trim()),
+      descriptionPresent:Boolean(String(page.description||'').trim()),
+      titleUnique:!duplicateTitles.some(group=>group.includes(page.url)),
+      descriptionUnique:!duplicateDescriptions.some(group=>group.includes(page.url)),
+      accuracyRequiresOwnerReview:true
+    }));
+    const allFound=missing.length===0&&pages.length===safeTargets.length;
+    const uniquenessPass=allFound&&pageResults.every(page=>page.titlePresent&&page.descriptionPresent&&page.titleUnique&&page.descriptionUnique);
+    const report={
+      id:crypto.randomUUID(),reportType:'seo_validation',projectId:req.params.id,growthPlanId:found.rows[0].id,actionId:action.actionId,
+      createdAt:new Date().toISOString(),website:site.origin,mode:'read_only',notApplied:true,published:false,websiteWritesPerformed:false,
+      status:uniquenessPass?'passed':'needs_review',
+      summary:uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
+      checks:{targetCount:safeTargets.length,pagesFound:pages.length,missingPages:missing,distinctTitles:duplicateTitles.length===0,distinctDescriptions:duplicateDescriptions.length===0,nonemptyTitles:pageResults.every(page=>page.titlePresent),nonemptyDescriptions:pageResults.every(page=>page.descriptionPresent),searchConsole:'not_checked',accuracy:'manual_owner_review_required'},
+      pages:pageResults,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
+      dataGaps:['Google Search Console query/page performance was not included in this validation run.','Metadata accuracy and alignment with actual page content require owner review.']
+    };
+    const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'seo_validation',report]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,report:{...report,id:saved.rows[0].id,createdAt:saved.rows[0].created_at}});
+  }catch(error){
+    console.error('Customer SEO read-only validation failed:',error.message);
+    res.status(502).json({error:'Read-only validation could not be completed. No website changes were made.'});
+  }
+});
+
 app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
