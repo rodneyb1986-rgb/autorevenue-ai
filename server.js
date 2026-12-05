@@ -877,7 +877,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const crawl=await crawlWebsite(owned.rows[0].website);
     const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
     const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
-    const normalize=value=>String(value||'').trim().replace(/\\s+/g,' ').toLowerCase();
+    const normalize=value=>String(value||'').trim().replace(/\s+/g,' ').toLowerCase();
     const duplicateGroups=(field)=> {
       const groups=new Map();
       for(const page of pages) {
