@@ -27,6 +27,9 @@ const sessions = new Map();
 const attempts = new Map();
 const googleOAuthStates = new Map();
 let requestCount = 0;
+// Process-local capability used only by the background SEO worker to call the
+// customer audit route without consuming a second customer-facing rate-limit slot.
+const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 let storageReady = false;
 const DEFAULT_STATE = {
   opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
@@ -289,6 +292,9 @@ async function recordAIUsage(completion, purpose) {
 function clientIp(req) { return req.ip || req.socket.remoteAddress || 'unknown'; }
 function limited(bucket, max, windowMs, options = {}) {
   return async (req, res, next) => {
+    // Internal server-to-server work may bypass this limiter only with an
+    // unguessable token generated in this process; customer requests remain limited.
+    if (options.skip?.(req)) return next();
     const key = options.shared ? bucket + ':shared' : bucket + ':' + clientIp(req), now = Date.now();
     try {
       if (pool) {
@@ -558,7 +564,7 @@ app.delete('/api/customer/seo/projects/:id', customerSession, limited('customer-
     res.json({ok:true,deletedProject:result.rows[0]});
   } catch(error) { console.error('Customer SEO project delete failed:',error.message); res.status(503).json({error:'Could not delete this project right now.'}); }
 });
-app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('customer-seo-audit',3,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('customer-seo-audit',3,60*60*1000,{skip:req=>req.headers['x-autorevenue-internal-seo-audit']===INTERNAL_SEO_AUDIT_TOKEN}), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
     const tenant=await customerSeoTenant(req.customerEmail);
@@ -620,7 +626,7 @@ app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, limited('
       try{
         await pool.query("UPDATE autorevenue_ai_seo_audit_jobs SET status='running',updated_at=now() WHERE id=$1",[id]);
         const response=await fetch('http://127.0.0.1:'+PORT+'/api/customer/seo/projects/'+encodeURIComponent(req.params.id)+'/audit',{
-          method:'POST',headers:{'Content-Type':'application/json',...(authorization?{Authorization:authorization}:{})},body:'{}',signal:AbortSignal.timeout(180000)
+          method:'POST',headers:{'Content-Type':'application/json','x-autorevenue-internal-seo-audit':INTERNAL_SEO_AUDIT_TOKEN,...(authorization?{Authorization:authorization}:{})},body:'{}',signal:AbortSignal.timeout(180000)
         });
         const raw=await response.text();let data={};try{data=raw?JSON.parse(raw):{};}catch{}
         if(!response.ok)throw new Error(data.error||('Audit service returned HTTP '+response.status));
