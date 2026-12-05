@@ -1474,7 +1474,7 @@ app.post('/api/agent/chat', requireAuth, limited('agent-chat', 30, 60 * 60 * 100
       searchConsole: (next.seoSearchConsoleReports || []).slice(0, 2).map(x => ({ siteUrl: x.siteUrl, clicks: x.clicks, impressions: x.impressions, ctr: x.ctr, averagePosition: x.averagePosition })),
       pageSpeed: (next.seoPageSpeedReports || []).slice(0, 2).map(x => ({ url: x.url, scores: x.scores })),
       campaigns: (next.campaigns || []).slice(0, 8).map(x => ({ name: x.name, status: x.status, channel: x.channel })),
-      recentLearning: next.agentLearning.slice(0, 10).map(x => ({ type: x.type, note: x.note }))
+      recentLearning: next.agentLearning.filter(x => x.owner === req.sessionToken).slice(0, 10).map(x => ({ type: x.type, note: x.note }))
     };
     const history = (conversation.messages || []).slice(-16).map(x => ({ role: x.role, content: String(x.content || '').slice(0, 4000) }));
     const OpenAI = require('openai');
@@ -1508,7 +1508,7 @@ app.post('/api/agent/chat/feedback', requireAuth, limited('agent-chat-feedback',
   if (!rating && !note) return res.status(400).json({ error: 'Choose feedback or add a note.' });
   const next = structuredClone(state);
   next.agentLearning = Array.isArray(next.agentLearning) ? next.agentLearning : [];
-  next.agentLearning.unshift({ id: crypto.randomUUID(), type: rating || 'correction', rating, note, createdAt: new Date().toISOString() });
+  next.agentLearning.unshift({ id: crypto.randomUUID(), owner: req.sessionToken, type: rating || 'correction', rating, note, createdAt: new Date().toISOString() });
   next.agentLearning = next.agentLearning.slice(0, 200);
   await saveState(next);
   res.json({ ok: true, recorded: true });
