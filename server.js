@@ -478,6 +478,12 @@ function validCustomerWebsite(value) {
   } catch { return false; }
 }
 // Customer-owned Google Search Console connections. Each tenant authorizes its own Google account.
+function customerGoogleOAuthRedirectUri(){
+  const base=String(process.env.APP_BASE_URL||'').trim();
+  if(!base)throw new Error('APP_BASE_URL must be set to the test service URL before connecting Google.');
+  const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
+  return url.origin+'/api/customer/seo/google/callback';
+}
 app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
@@ -493,7 +499,7 @@ app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => 
     const tenant=await customerSeoTenant(req.customerEmail);
     const stateToken=crypto.randomBytes(32).toString('hex');
     customerGoogleOAuthStates.set(stateToken,{customerId:tenant.id,expiresAt:Date.now()+10*60*1000});
-    res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:googleOAuthRedirectUri(),state:stateToken})});
+    res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state:stateToken})});
   } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
 });
 app.get('/api/customer/seo/google/callback', async(req,res) => {
@@ -502,7 +508,7 @@ app.get('/api/customer/seo/google/callback', async(req,res) => {
   if(!pending||pending.expiresAt<Date.now()) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
   try {
     if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
-    const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:googleOAuthRedirectUri()});
+    const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:customerGoogleOAuthRedirectUri()});
     const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
     await pool.query("INSERT INTO autorevenue_ai_customer_google_oauth (customer_id,refresh_token_encrypted,connected_at,scope) VALUES ($1,$2,now(),'webmasters.readonly') ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now(),scope='webmasters.readonly'",[pending.customerId,JSON.stringify(encrypted)]);
     res.redirect('/customer-portal.html?google_search_console=connected#seo-workspace');
