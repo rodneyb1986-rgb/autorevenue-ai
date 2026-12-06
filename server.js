@@ -1480,7 +1480,7 @@ app.post('/api/agent/chat', requireAuth, limited('agent-chat', 30, 60 * 60 * 100
     const OpenAI = require('openai');
     const client = createBudgetedOpenAI(OpenAI, { apiKey: process.env.OPENAI_API_KEY, timeout: 90000, maxRetries: 0 });
     const completion = await client.chat.completions.create({
-      model: process.env.OPENAI_MODEL, temperature: 0.35, max_completion_tokens: Math.min(1800, Number(process.env.AI_MAX_OUTPUT_TOKENS || 5000)),
+      model: process.env.OPENAI_MODEL, max_completion_tokens: Math.min(1800, Number(process.env.AI_MAX_OUTPUT_TOKENS || 5000)),
       messages: [
         { role: 'system', content: 'You are AutoRevenue AI, a capable conversational business and SEO operations agent. Speak naturally and directly, like a helpful expert assistant. Use the supplied workspace context; distinguish verified facts from assumptions and say when data is missing. Ask one focused follow-up only when essential. Explain practical next steps. You may analyze, plan, research from supplied data, and draft internal work. Never claim to have executed an action unless a connected tool actually did it. Do not claim rankings, traffic gains, or revenue without measured evidence. Publishing, customer contact, spending, purchases, and external changes require explicit approval. You can recommend improvements to your own workflows, but never change your code, permissions, or safety rules yourself. Workspace context JSON: ' + JSON.stringify(context) },
         ...history,
