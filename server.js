@@ -674,12 +674,14 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
 app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, limited('customer-seo-hayspear-publish',10,60*60*1000), async (req,res) => {
   try {
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({error:'Invalid BigCommerce product ID.'});
-    if (req.body?.approved!==true || typeof req.body?.approvalToken!=='string') return res.status(400).json({error:'A reviewed proposal and explicit owner approval are required.'});
+    if (req.body?.approved!==true || typeof req.body?.approvalToken!=='string' || typeof req.body?.proposalId!=='string') return res.status(400).json({error:'A reviewed proposal, proposal ID and explicit owner approval are required.'});
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if (!entitlement || !['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required for product publishing.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query("SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
     if (!owned.rowCount) return res.status(404).json({error:'The Hayspear.com project is not connected to this account.'});
+    const saved=await pool.query("SELECT id,status FROM autorevenue_ai_hayspear_seo_proposals WHERE id=$1 AND customer_id=$2 AND project_id=$3 AND product_id=$4",[req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if(!saved.rowCount || saved.rows[0].status!=='proposed')return res.status(409).json({error:'This proposal is missing, already used, or no longer awaiting approval.'});
     if (!hayspearSandboxPublishGate(process.env)) {
       return res.status(423).json({error:'Publishing is locked. The Hayspear sandbox store and test-only publishing gate have not been verified. No BigCommerce changes were sent.'});
     }
@@ -697,7 +699,9 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
     if (!response.ok || data.ok!==true || data.verified!==true) {
       return res.status(response.status||502).json({error:data.error||'BigCommerce publishing was not verified.',published:Boolean(data.published),verified:Boolean(data.verified)});
     }
-    res.set('Cache-Control','no-store').json({ok:true,published:true,verified:true,product:data.product,rollbackToken:data.rollbackToken,rollbackExpiresAt:data.rollbackExpiresAt});
+    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='published',rollback_token=$2,updated_at=now() WHERE id=$1",[req.body.proposalId,data.rollbackToken||null]);
+    await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'published','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null,rollbackExpiresAt:data.rollbackExpiresAt||null})]);
+    res.set('Cache-Control','no-store').json({ok:true,published:true,verified:true,product:data.product,proposalId:req.body.proposalId,rollbackExpiresAt:data.rollbackExpiresAt});
   } catch(error) {
     console.error('Hayspear product SEO publish failed:',error.message);
     res.status(503).json({error:'Hayspear product SEO publishing could not be completed. Check the product before retrying.'});
@@ -707,12 +711,14 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
 app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, limited('customer-seo-hayspear-rollback',5,60*60*1000), async (req,res) => {
   try {
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({error:'Invalid BigCommerce product ID.'});
-    if (req.body?.approved!==true || typeof req.body?.rollbackToken!=='string') return res.status(400).json({error:'A separate explicit rollback approval is required.'});
+    if (req.body?.approved!==true || typeof req.body?.proposalId!=='string') return res.status(400).json({error:'A separate explicit rollback approval and proposal ID are required.'});
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if (!entitlement || !['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required for product rollback.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query("SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
     if (!owned.rowCount) return res.status(404).json({error:'The Hayspear.com project is not connected to this account.'});
+    const saved=await pool.query("SELECT id,status,rollback_token FROM autorevenue_ai_hayspear_seo_proposals WHERE id=$1 AND customer_id=$2 AND project_id=$3 AND product_id=$4",[req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if(!saved.rowCount || saved.rows[0].status!=='published' || !saved.rows[0].rollback_token)return res.status(409).json({error:'No active verified rollback is available for this proposal.'});
     if (!hayspearSandboxPublishGate(process.env)) return res.status(423).json({error:'Rollback is locked until the Hayspear sandbox store and test-only publishing gate are verified. No BigCommerce changes were sent.'});
     const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
     const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
@@ -722,11 +728,13 @@ app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, li
     if (status.writesEnabled!==true) return res.status(423).json({error:'The Hayspear SEO Manager write gate is disabled. No BigCommerce changes were sent.'});
     const response=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id)+'/seo-rollback',{
       method:'POST',headers:{'x-admin-key':key,'accept':'application/json','content-type':'application/json'},
-      body:JSON.stringify({rollbackToken:req.body.rollbackToken}),signal:AbortSignal.timeout(30000)
+      body:JSON.stringify({rollbackToken:saved.rows[0].rollback_token}),signal:AbortSignal.timeout(30000)
     });
     const data=await response.json().catch(()=>({}));
     if (!response.ok || data.ok!==true || data.verified!==true) return res.status(response.status||502).json({error:data.error||'Rollback was not verified.',rolledBack:Boolean(data.rolledBack),verified:Boolean(data.verified)});
-    res.set('Cache-Control','no-store').json({ok:true,rolledBack:true,verified:true,product:data.product});
+    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='rolled_back',rollback_token=NULL,updated_at=now() WHERE id=$1",[req.body.proposalId]);
+    await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'rolled_back','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null})]);
+    res.set('Cache-Control','no-store').json({ok:true,rolledBack:true,verified:true,product:data.product,proposalId:req.body.proposalId});
   } catch(error) {
     console.error('Hayspear product SEO rollback failed:',error.message);
     res.status(503).json({error:'Hayspear product SEO rollback could not be completed. Check the product before retrying.'});
