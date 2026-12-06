@@ -73,16 +73,41 @@ async function loadSeoProjects(){const box=$('seo-projects');try{await api('/api
   try{
     const proposal=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/proposal',{method:'POST',body:JSON.stringify({generate:true})});
     const p=proposal.proposal||{},before=p.before||{},after=p.proposed||{},rec=proposal.recommendation||{};
-    const preview='AI SEO recommendation for '+(p.productName||'Product '+productId)+'\n\nCURRENT TITLE:\n'+(before.page_title||'(empty)')+'\n\nPROPOSED TITLE:\n'+(after.page_title||before.page_title||'(unchanged)')+'\n\nCURRENT META DESCRIPTION:\n'+(before.meta_description||'(empty)')+'\n\nPROPOSED META DESCRIPTION:\n'+(after.meta_description||before.meta_description||'(unchanged)')+'\n\nWHY:\n'+(rec.rationale||'No rationale returned.')+'\n\nKEYWORD FOCUS:\n'+((rec.keywordFocus||[]).join(', ')||'Not supplied')+'\n\nEVIDENCE:\n'+((rec.evidenceUsed||[]).join('\n')||'Product record only')+'\n\nOWNER CHECKS:\n'+((rec.ownerChecks||[]).join('\n')||'Verify all product claims')+'\n\n'+(proposal.publishingNote||'Preview only.');
-    alert(preview+'\n\nNothing has been changed yet.');
-    if(!proposal.publishingEnabled){showMessage('seo-project-message','AI recommendation saved. Preview only; publishing remains locked.');b.disabled=false;b.textContent='Generate AI SEO recommendation';return;}
-    if(!confirm('Approve and publish these exact fields to the verified sandbox product?\n\n'+preview)){showMessage('seo-project-message','Recommendation reviewed. Nothing was published.');b.disabled=false;b.textContent='Generate AI SEO recommendation';return;}
-    b.textContent='Publishing and verifying…';
-    const result=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/publish',{method:'POST',body:JSON.stringify({approved:true,approvalToken:proposal.approvalToken,proposalId:proposal.proposalId})});
-    if(!result.published||!result.verified)throw new Error('Publishing did not pass verification. Check the product before retrying.');
-    showMessage('seo-project-message','Sandbox SEO update published and verified. Rollback is saved in approval history.');
-    await loadHayspearCatalog(card,Number(pg.currentPage||page));
-  }catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Generate AI SEO recommendation'}
+    const review=document.createElement('section');
+    review.className='seo-ai-review';
+    review.setAttribute('role','region');
+    review.setAttribute('aria-label','AI SEO recommendation review');
+    const esc=escapeHtml;
+    const list=(items,fallback)=>Array.isArray(items)&&items.length?'<ul>'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'<p class="muted">'+esc(fallback)+'</p>';
+    review.innerHTML='<div class="seo-ai-review-head"><div><span class="tag">OWNER REVIEW</span><h3>AI SEO recommendation</h3><p class="muted">'+esc(p.productName||('Product '+productId))+'</p></div><button type="button" class="btn secondary" data-close-seo-review>Close</button></div>'+
+      '<div class="seo-ai-review-grid"><article><h4>Current page title</h4><p>'+esc(before.page_title||'(empty)')+'</p></article><article><h4>Proposed page title</h4><p>'+esc(after.page_title||before.page_title||'(unchanged)')+'</p></article><article><h4>Current meta description</h4><p>'+esc(before.meta_description||'(empty)')+'</p></article><article><h4>Proposed meta description</h4><p>'+esc(after.meta_description||before.meta_description||'(unchanged)')+'</p></article></div>'+
+      '<div class="seo-ai-review-section"><h4>Why this recommendation</h4><p>'+esc(rec.rationale||'No rationale returned.')+'</p></div>'+
+      '<div class="seo-ai-review-grid"><article><h4>Keyword focus</h4>'+list(rec.keywordFocus,'No keyword focus supplied.')+'</article><article><h4>Evidence used</h4>'+list(rec.evidenceUsed,'Product record only; verify claims against the source listing.')+'</article></div>'+
+      '<div class="seo-ai-review-section"><h4>Owner checks before approval</h4>'+list(rec.ownerChecks,'Verify every product specification and fitment claim.')+'</div>'+
+      '<p class="seo-ai-review-note">'+esc(proposal.publishingNote||'Preview only. Nothing has been changed.')+'</p>'+
+      (proposal.publishingEnabled?'<div class="seo-ai-review-actions"><button type="button" class="btn primary" data-approve-seo-publish>Approve and publish these exact fields</button><span class="muted">Publishing is limited to the verified sandbox.</span></div>':'<div class="seo-ai-review-locked">Preview saved · Publishing is locked. No website or product changes have been made.</div>');
+    const oldReview=panel.querySelector('.seo-ai-review');if(oldReview)oldReview.remove();
+    panel.appendChild(review);
+    review.querySelector('[data-close-seo-review]').addEventListener('click',()=>review.remove());
+    if(!proposal.publishingEnabled){
+      showMessage('seo-project-message','AI recommendation saved for review. Publishing remains locked; no product fields were changed.');
+      b.disabled=false;b.textContent='Generate AI SEO recommendation';
+      review.scrollIntoView({behavior:'smooth',block:'nearest'});
+      return;
+    }
+    review.querySelector('[data-approve-seo-publish]').addEventListener('click',async()=>{
+      if(!confirm('Publish these exact SEO fields to the verified sandbox product?'))return;
+      const approve=review.querySelector('[data-approve-seo-publish]');approve.disabled=true;approve.textContent='Publishing and verifying…';
+      try{
+        const result=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/publish',{method:'POST',body:JSON.stringify({approved:true,approvalToken:proposal.approvalToken,proposalId:proposal.proposalId})});
+        if(!result.published||!result.verified)throw new Error('Publishing did not pass verification. Check the product before retrying.');
+        showMessage('seo-project-message','Sandbox SEO update published and verified. Rollback is saved in approval history.');
+        await loadHayspearCatalog(card,Number(pg.currentPage||page));
+      }catch(e){showMessage('seo-project-message',e.message,true);approve.disabled=false;approve.textContent='Retry publish';}
+    });
+    review.scrollIntoView({behavior:'smooth',block:'nearest'});
+    b.disabled=false;b.textContent='Generate AI SEO recommendation';
+    }catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Generate AI SEO recommendation'}
 }));panel.querySelectorAll('[data-hayspear-rollback]').forEach(b=>b.addEventListener('click',async()=>{
   const productId=b.dataset.hayspearRollback,proposalId=b.dataset.proposalId;
   if(!proposalId){showMessage('seo-project-message','No saved published proposal is available for rollback.',true);return}
