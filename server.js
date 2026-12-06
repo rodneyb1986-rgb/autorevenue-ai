@@ -17,6 +17,7 @@ const { keywordIdeas, credentialsConfigured } = require('./lib/seo-keyword-provi
 const { discoverAutocompleteIdeas } = require('./lib/seo-free-discovery');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 const { getSeoTier } = require('./lib/seo-tiers');
+const { validateHayspearManagerUrl, hayspearSandboxPublishGate } = require('./lib/hayspear-seo-guard');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -626,7 +627,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     if (Object.prototype.hasOwnProperty.call(req.body||{},'pageTitle')) changes.pageTitle=String(req.body.pageTitle);
     if (Object.prototype.hasOwnProperty.call(req.body||{},'metaDescription')) changes.metaDescription=String(req.body.metaDescription);
     if (!Object.keys(changes).length) return res.status(400).json({error:'Provide a page title and/or meta description.'});
-    const base=String(process.env.HAYSPEAR_SEO_MANAGER_URL||'').replace(/\/+$/,'');
+    const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
     const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
     if (!base || !key) return res.status(503).json({error:'Hayspear SEO Manager connection is not configured.'});
     const response=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id)+'/seo-proposals',{
@@ -641,7 +642,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
       const status=statusResponse.ok?await statusResponse.json().catch(()=>({})):({});
       managerWritesEnabled=status.writesEnabled===true;
     } catch {}
-    const sandboxGate=process.env.HAYSPEAR_SEO_PUBLISH_ENABLED==='true' && process.env.HAYSPEAR_SEO_STORE_ENVIRONMENT==='sandbox';
+    const sandboxGate=hayspearSandboxPublishGate(process.env);
     res.set('Cache-Control','no-store').status(201).json({
       ok:true,proposal:data.proposal,approvalToken:data.approvalToken,storeChanged:false,
       publishingEnabled:Boolean(sandboxGate && managerWritesEnabled),
@@ -662,7 +663,7 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
     const tenant=await customerSeoTenant(req.customerEmail);
     const owned=await pool.query("SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
     if (!owned.rowCount) return res.status(404).json({error:'The Hayspear.com project is not connected to this account.'});
-    if (process.env.HAYSPEAR_SEO_PUBLISH_ENABLED!=='true' || process.env.HAYSPEAR_SEO_STORE_ENVIRONMENT!=='sandbox') {
+    if (!hayspearSandboxPublishGate(process.env)) {
       return res.status(423).json({error:'Publishing is locked. The Hayspear sandbox store and test-only publishing gate have not been verified. No BigCommerce changes were sent.'});
     }
     const base=String(process.env.HAYSPEAR_SEO_MANAGER_URL||'').replace(/\/+$/,'');
