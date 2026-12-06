@@ -477,6 +477,53 @@ function validCustomerWebsite(value) {
       !/^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)/.test(u.hostname);
   } catch { return false; }
 }
+// Customer-owned Google Search Console connections. Each tenant authorizes its own Google account.
+app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query('SELECT connected_at,scope FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,connected:Boolean(result.rowCount),connectedAt:result.rows[0]?.connected_at||null,scope:result.rows[0]?.scope||null,authMode:'customer-owned Google OAuth'});
+  } catch(error) { res.status(503).json({error:'Could not load this customer Google connection.'}); }
+});
+app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if (!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET) return res.status(503).json({error:'Google OAuth is not configured on this service.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const stateToken=crypto.randomBytes(32).toString('hex');
+    customerGoogleOAuthStates.set(stateToken,{customerId:tenant.id,expiresAt:Date.now()+10*60*1000});
+    res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:googleOAuthRedirectUri(),state:stateToken})});
+  } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
+});
+app.get('/api/customer/seo/google/callback', async(req,res) => {
+  const stateToken=String(req.query.state||''), pending=customerGoogleOAuthStates.get(stateToken);
+  customerGoogleOAuthStates.delete(stateToken);
+  if(!pending||pending.expiresAt<Date.now()) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+  try {
+    if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
+    const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:googleOAuthRedirectUri()});
+    const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
+    await pool.query("INSERT INTO autorevenue_ai_customer_google_oauth (customer_id,refresh_token_encrypted,connected_at,scope) VALUES ($1,$2,now(),'webmasters.readonly') ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now(),scope='webmasters.readonly'",[pending.customerId,JSON.stringify(encrypted)]);
+    res.redirect('/customer-portal.html?google_search_console=connected#seo-workspace');
+  } catch(error) {
+    console.error('Customer Google OAuth callback failed:',error.message);
+    res.status(400).send('Google Search Console connection failed. Return to the customer portal and try again.');
+  }
+});
+app.get('/api/customer/seo/google/properties', customerSession, limited('customer-seo-google-properties',10,60*60*1000), async(req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
+    if(!result.rowCount) return res.status(409).json({error:'Connect your own Google account first.'});
+    const encrypted=typeof result.rows[0].refresh_token_encrypted==='string'?JSON.parse(result.rows[0].refresh_token_encrypted):result.rows[0].refresh_token_encrypted;
+    const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
+    const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+    const properties=await searchConsoleProperties({accessToken});
+    res.set('Cache-Control','no-store').json({ok:true,properties});
+  } catch(error) { res.status(400).json({error:String(error.message||'Could not load Search Console properties').slice(0,350)}); }
+});
 app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to use SEO projects.'});
@@ -578,12 +625,14 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
     // Missing integrations never block the technical audit or masquerade as zero data.
     const projectHost=new URL(owned.rows[0].website).hostname.toLowerCase();
     audit.integrations={searchConsole:{available:false,reason:'Google Search Console is not connected or no matching verified property is available.'},pageSpeed:{available:false,reason:'PageSpeed Insights was not run; configure GOOGLE_PAGESPEED_API_KEY to enable automatic mobile lab testing.'}};
-    const gscConfigured=Boolean(state.googleOAuth?.refreshTokenEncrypted||process.env.GOOGLE_SERVICE_ACCOUNT_JSON||process.env.GCP_WORKLOAD_IDENTITY_PROVIDER);
+    const customerGoogle=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
+    const gscConfigured=Boolean(customerGoogle.rowCount);
     if(gscConfigured){
       try{
-        let accessToken=null;
-        if(state.googleOAuth?.refreshTokenEncrypted) accessToken=await refreshAccessToken({refreshToken:decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
-        const properties=await searchConsoleProperties({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON});
+        const encrypted=typeof customerGoogle.rows[0].refresh_token_encrypted==='string'?JSON.parse(customerGoogle.rows[0].refresh_token_encrypted):customerGoogle.rows[0].refresh_token_encrypted;
+        const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
+        const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+        const properties=await searchConsoleProperties({accessToken});
         const projectProtocol=new URL(owned.rows[0].website).protocol;
         const matchingProperties=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase():new URL(value).hostname.toLowerCase();return host===projectHost;}catch{return false;}});
         // Prefer a domain property, then the project's canonical scheme. Never silently
@@ -593,7 +642,7 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
           ||null;
         if(matching){
           const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
-          const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl:matching.siteUrl,startDate,endDate});
+          const report=await searchConsoleReport({accessToken,siteUrl:matching.siteUrl,startDate,endDate});
           report.keywordOpportunities=buildKeywordOpportunities(report);
           audit.integrations.searchConsole={available:true,...report,propertiesAvailable:matchingProperties.map(item=>item.siteUrl)};
         }else audit.integrations.searchConsole={available:false,reason:matchingProperties.length?'Only a Search Console property with a different URL scheme is available. The audited site uses '+projectProtocol+'; add or grant access to its HTTPS URL-prefix property or the sc-domain property.':'Google is connected, but no verified Search Console property matches this project hostname.',propertiesChecked:properties.length,matchingHostProperties:matchingProperties.map(item=>item.siteUrl)};
