@@ -497,7 +497,7 @@ app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
     const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
     const properties=await searchConsoleProperties({accessToken});
     const projects=await pool.query('SELECT website FROM autorevenue_ai_seo_projects WHERE customer_id=$1',[tenant.id]);
-    const hostOf=value=>{try{const text=String(value||'');return text.startsWith('sc-domain:')?text.slice(10).toLowerCase().replace(/^www\\./,''):new URL(text).hostname.toLowerCase().replace(/^www\\./,'');}catch{return '';}};
+    const hostOf=value=>{try{const text=String(value||'');return text.startsWith('sc-domain:')?text.slice(10).toLowerCase().replace(/^www\./,''):new URL(text).hostname.toLowerCase().replace(/^www\./,'');}catch{return '';}};
     const projectHosts=[...new Set(projects.rows.map(row=>hostOf(row.website)).filter(Boolean))];
     const accessible=properties.filter(item=>projectHosts.includes(hostOf(item.siteUrl)));
     res.set('Cache-Control','no-store').json({
