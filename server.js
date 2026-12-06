@@ -490,9 +490,26 @@ app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
     const tenant=await customerSeoTenant(req.customerEmail);
-    const result=await pool.query('SELECT connected_at,scope FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
-    res.set('Cache-Control','no-store').json({ok:true,connected:Boolean(result.rowCount),connectedAt:result.rows[0]?.connected_at||null,scope:result.rows[0]?.scope||null,authMode:'customer-owned Google OAuth'});
-  } catch(error) { res.status(503).json({error:'Could not load this customer Google connection.'}); }
+    const saved=await pool.query('SELECT connected_at,scope,refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
+    if(!saved.rowCount) return res.set('Cache-Control','no-store').json({ok:true,connected:false,propertyAccess:false,message:'Google Search Console is not connected.'});
+    const encrypted=typeof saved.rows[0].refresh_token_encrypted==='string'?JSON.parse(saved.rows[0].refresh_token_encrypted):saved.rows[0].refresh_token_encrypted;
+    const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
+    const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+    const properties=await searchConsoleProperties({accessToken});
+    const projects=await pool.query('SELECT website FROM autorevenue_ai_seo_projects WHERE customer_id=$1',[tenant.id]);
+    const hostOf=value=>{try{const text=String(value||'');return text.startsWith('sc-domain:')?text.slice(10).toLowerCase().replace(/^www\\./,''):new URL(text).hostname.toLowerCase().replace(/^www\\./,'');}catch{return '';}};
+    const projectHosts=[...new Set(projects.rows.map(row=>hostOf(row.website)).filter(Boolean))];
+    const accessible=properties.filter(item=>projectHosts.includes(hostOf(item.siteUrl)));
+    res.set('Cache-Control','no-store').json({
+      ok:true,connected:true,propertyAccess:accessible.length>0,connectedAt:saved.rows[0].connected_at||null,
+      scope:saved.rows[0].scope||null,authMode:'customer-owned Google OAuth',
+      properties:accessible.map(item=>({siteUrl:item.siteUrl,permissionLevel:item.permissionLevel})),
+      message:accessible.length?'Google is connected and Search Console property access is verified for '+accessible.map(item=>item.siteUrl).join(', ')+'.':'Google is connected, but no accessible Search Console property matches the website project(s): '+projectHosts.join(', ')+'.'
+    });
+  } catch(error) {
+    console.error('Customer Google Search Console status check failed:',error.message);
+    res.set('Cache-Control','no-store').status(200).json({ok:true,connected:true,propertyAccess:false,verificationError:String(error.message||'Google property verification failed').slice(0,300),message:'Google credentials are saved, but Search Console property access could not be verified.'});
+  }
 });
 app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => {
   try {
