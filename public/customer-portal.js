@@ -74,10 +74,13 @@ async function loadSeoProjects(){const box=$('seo-projects');try{await api('/api
   if(title===null)return;
   const description=prompt('Proposed BigCommerce meta description:',b.dataset.currentDescription||'');
   if(description===null)return;
-  if(!title.trim()&&!description.trim()){showMessage('seo-project-message','Enter a page title or meta description to prepare a proposal.',true);return}
+  const changes={};
+  if(title.trim()!==(b.dataset.currentTitle||''))changes.pageTitle=title;
+  if(description.trim()!==(b.dataset.currentDescription||''))changes.metaDescription=description;
+  if(!Object.keys(changes).length){showMessage('seo-project-message','No SEO changes were entered.',true);return}
   b.disabled=true;b.textContent='Preparing proposal…';
   try{
-    const proposal=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/proposal',{method:'POST',body:JSON.stringify({pageTitle:title,metaDescription:description})});
+    const proposal=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/proposal',{method:'POST',body:JSON.stringify(changes)});
     const p=proposal.proposal||{},before=p.before||{},after=p.proposed||{};
     const preview='Product: '+(p.productName||'Product '+productId)+' (ID '+productId+')\n\nCURRENT TITLE:\n'+(before.page_title||'(empty)')+'\n\nPROPOSED TITLE:\n'+(after.page_title||before.page_title||'(unchanged)')+'\n\nCURRENT META DESCRIPTION:\n'+(before.meta_description||'(empty)')+'\n\nPROPOSED META DESCRIPTION:\n'+(after.meta_description||before.meta_description||'(unchanged)')+'\n\n'+(proposal.publishingNote||'Preview only.');
     if(!proposal.publishingEnabled){
@@ -90,7 +93,7 @@ async function loadSeoProjects(){const box=$('seo-projects');try{await api('/api
     const result=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/publish',{method:'POST',body:JSON.stringify({approved:true,approvalToken:proposal.approvalToken})});
     if(!result.published||!result.verified)throw new Error('Publishing did not pass verification. Check the product before retrying.');
     showMessage('seo-project-message','Sandbox product SEO update published and verified. A rollback token is available for this change.');
-    await loadHayspearCatalog(card,Number((card.querySelector('[data-hayspear-page]')||{}).dataset?.hayspearPage)||1);
+    await loadHayspearCatalog(card,Number(pg.currentPage||page));
   }catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Propose SEO update'}
 }));panel.querySelectorAll('[data-hayspear-page]').forEach(b=>b.addEventListener('click',()=>loadHayspearCatalog(card,Number(b.dataset.hayspearPage))))}catch(e){panel.innerHTML='<p class="notice">'+escapeHtml(e.message)+'</p>'}}box.querySelectorAll('[data-google-connect]').forEach(b=>b.addEventListener('click',async()=>{
  b.disabled=true;b.textContent='Connecting…';
