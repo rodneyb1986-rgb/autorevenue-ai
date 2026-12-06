@@ -356,3 +356,23 @@ html{scroll-padding-top:88px}
 #seo-reports>summary::-webkit-details-marker{display:none}
 #seo-reports>summary:before{content:"＋";display:inline-grid;place-items:center;width:21px;height:21px;border:1px solid var(--line);border-radius:6px;color:var(--cyan);font-size:14px}
 #seo-reports[open]>summary:before{content:"−"}
+
+
+/* In-page AI product SEO recommendation review */
+.seo-ai-review{margin:16px 0;padding:18px;border:1px solid #42617e;border-radius:14px;background:linear-gradient(150deg,#13243a,#0c1728);color:var(--text,#f3f7ff);box-shadow:0 14px 34px #0003}
+.seo-ai-review-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.seo-ai-review-head h3{margin:9px 0 3px;font-size:19px}
+.seo-ai-review-head p{margin:0}
+.seo-ai-review-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:13px}
+.seo-ai-review-grid article,.seo-ai-review-section{min-width:0;padding:13px;border:1px solid #2b4059;border-radius:10px;background:#0b1728}
+.seo-ai-review h4{margin:0 0 7px;color:#9fd9e8;font-size:12px;letter-spacing:.02em}
+.seo-ai-review p,.seo-ai-review li{font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.seo-ai-review p{margin:0}
+.seo-ai-review ul{margin:5px 0 0;padding-left:19px}
+.seo-ai-review li{margin:4px 0}
+.seo-ai-review-section{margin-top:10px}
+.seo-ai-review-note{margin-top:12px!important;color:#b9c9dc}
+.seo-ai-review-locked{margin-top:12px;padding:12px;border:1px solid #806331;border-radius:9px;background:#302817;color:#f3d99b;font-size:12px;line-height:1.5}
+.seo-ai-review-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:13px}
+.seo-ai-review-actions .btn{min-height:42px}
+@media(max-width:600px){.seo-ai-review{padding:13px}.seo-ai-review-grid{grid-template-columns:1fr}.seo-ai-review-head .btn{min-height:38px}}
