@@ -687,6 +687,35 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
   }
 });
 
+app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, limited('customer-seo-hayspear-rollback',5,60*60*1000), async (req,res) => {
+  try {
+    if (!/^\d+$/.test(req.params.id)) return res.status(400).json({error:'Invalid BigCommerce product ID.'});
+    if (req.body?.approved!==true || typeof req.body?.rollbackToken!=='string') return res.status(400).json({error:'A separate explicit rollback approval is required.'});
+    const entitlement=getCustomerSeoEntitlement(req.customerEmail);
+    if (!entitlement || !['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required for product rollback.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const owned=await pool.query("SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
+    if (!owned.rowCount) return res.status(404).json({error:'The Hayspear.com project is not connected to this account.'});
+    if (!hayspearSandboxPublishGate(process.env)) return res.status(423).json({error:'Rollback is locked until the Hayspear sandbox store and test-only publishing gate are verified. No BigCommerce changes were sent.'});
+    const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
+    const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
+    if (!key) return res.status(503).json({error:'Hayspear SEO Manager connection is not configured.'});
+    const statusResponse=await fetch(base+'/api/status',{headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
+    const status=statusResponse.ok?await statusResponse.json().catch(()=>({})):({});
+    if (status.writesEnabled!==true) return res.status(423).json({error:'The Hayspear SEO Manager write gate is disabled. No BigCommerce changes were sent.'});
+    const response=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id)+'/seo-rollback',{
+      method:'POST',headers:{'x-admin-key':key,'accept':'application/json','content-type':'application/json'},
+      body:JSON.stringify({rollbackToken:req.body.rollbackToken}),signal:AbortSignal.timeout(30000)
+    });
+    const data=await response.json().catch(()=>({}));
+    if (!response.ok || data.ok!==true || data.verified!==true) return res.status(response.status||502).json({error:data.error||'Rollback was not verified.',rolledBack:Boolean(data.rolledBack),verified:Boolean(data.verified)});
+    res.set('Cache-Control','no-store').json({ok:true,rolledBack:true,verified:true,product:data.product});
+  } catch(error) {
+    console.error('Hayspear product SEO rollback failed:',error.message);
+    res.status(503).json({error:'Hayspear product SEO rollback could not be completed. Check the product before retrying.'});
+  }
+});
+
 app.post('/api/customer/seo/projects', customerSession, limited('customer-seo-project-create',10,60*60*1000), async (req,res) => {
   const name=String(req.body?.name||'').trim().slice(0,120), website=String(req.body?.website||'').trim().slice(0,2048);
   if(name.length<2||!validCustomerWebsite(website)) return res.status(400).json({error:'Enter a project name and a public http(s) website URL.'});
