@@ -666,7 +666,7 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
     if (!hayspearSandboxPublishGate(process.env)) {
       return res.status(423).json({error:'Publishing is locked. The Hayspear sandbox store and test-only publishing gate have not been verified. No BigCommerce changes were sent.'});
     }
-    const base=String(process.env.HAYSPEAR_SEO_MANAGER_URL||'').replace(/\/+$/,'');
+    const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
     const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
     if (!base || !key) return res.status(503).json({error:'Hayspear SEO Manager connection is not configured.'});
     const statusResponse=await fetch(base+'/api/status',{headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
