@@ -26,6 +26,7 @@ const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
 const attempts = new Map();
 const googleOAuthStates = new Map();
+const customerGoogleOAuthStates = new Map();
 let requestCount = 0;
 // Process-local capability used only by the background SEO worker to call the
 // customer audit route without consuming a second customer-facing rate-limit slot.
