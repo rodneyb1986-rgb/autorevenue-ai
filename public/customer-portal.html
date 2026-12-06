@@ -67,6 +67,16 @@ label{color:#334761;font-size:12px;font-weight:750}input,select{background:#fff;
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}
 
+
+/* Make the existing report disclosure easy to find without changing the portal palette. */
+.project-report-dropdown{margin-top:14px;border:1px solid #dce5f0;border-radius:11px;background:#f8faff;overflow:hidden}
+.project-report-dropdown>summary{display:flex;align-items:center;gap:9px;min-height:44px;padding:11px 14px;cursor:pointer;list-style:none;color:#315477;font-size:12px;font-weight:800}
+.project-report-dropdown>summary::-webkit-details-marker{display:none}
+.project-report-dropdown>summary:before{content:"＋";display:inline-grid;place-items:center;width:21px;height:21px;border-radius:6px;background:#e5effc;color:#1558a8;font-size:14px}
+.project-report-dropdown[open]>summary{border-bottom:1px solid #dce5f0;background:#f1f6fc}
+.project-report-dropdown[open]>summary:before{content:"−"}
+.project-report-dropdown>.project-reports{padding:0 13px 13px}
+
 </style>
 </head>
 <body>
