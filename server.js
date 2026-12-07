@@ -520,7 +520,7 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
    try {
     if(String(item.siteUrl||'').startsWith('sc-domain:'))return false;
     const p=new URL(item.siteUrl);
-    return p.protocol===target.protocol&&host(p.hostname)===targetHost&&target.pathname.startsWith(p.pathname.endsWith('/')?p.pathname:p.pathname+'/');
+    return host(p.hostname)===targetHost&&target.pathname.startsWith(p.pathname.endsWith('/')?p.pathname:p.pathname+'/');
    } catch{return false;}
   });
   const domainCandidates=candidates.filter(item=>String(item.siteUrl||'').startsWith('sc-domain:'));
@@ -542,7 +542,7 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
    const queries=rows.map(row=>({query:String(row.keys?.[1]||''),clicks:Number(row.clicks)||0,impressions:Number(row.impressions)||0,ctr:Number(row.ctr)||0,position:Number(row.position)||0})).filter(row=>row.query).sort((a,b)=>b.impressions-a.impressions||b.clicks-a.clicks).slice(0,15);
    return {available:true,siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown',clicks:total.clicks,impressions:total.impressions,ctr:total.impressions?total.clicks/total.impressions:0,averagePosition:total.impressions?total.weightedPosition/total.impressions:null,queries,note:'Exact product URL match only. Search Console data is limited to returned rows and may omit anonymized queries; average position is not a guaranteed rank.'};
   }
-  if(lastError)return unavailable(lastError+' The domain property shown in Search Console is marked Not verified. Verify the domain property or add and verify the exact HTTPS URL-prefix property for the canonical Hayspear site.');
+  if(lastError){const listed=candidates.map(item=>item.siteUrl+' ['+item.permissionLevel+']').join('; ').slice(0,500);return unavailable(lastError+' AutoRevenue can see these matching properties: '+(listed||'none')+'. A listed URL-prefix property may use a different protocol; all matching host properties were attempted.');}
   return {...unavailable('Google access succeeded, but no query rows were returned for this exact product URL in the selected 28-day window. Check that the selected Search Console property covers the product URL.'),pageUrl:target.href,startDate,endDate};
  } catch(error){return unavailable(String(error.message||'Search Console evidence is unavailable').slice(0,260));}
 }
