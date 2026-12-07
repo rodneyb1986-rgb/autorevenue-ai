@@ -7,6 +7,7 @@
   let publishingEnabled = false;
   let products = [];
   let activeProposal = null;
+  let activeRollback = null;
 
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -117,12 +118,19 @@
         esc(result.searchConsole.impressions) + ' impressions · ' + esc(result.searchConsole.startDate) + ' to ' + esc(result.searchConsole.endDate) + '</p>' :
         '<p class="hseo-muted">No exact product-page Search Console row was available for this proposal.</p>') +
       '<p class="hseo-muted">Proposal expires: ' + esc(result.expiresAt || 'not supplied') + '</p>' +
+      '<p class="hseo-muted">Meta description length: ' + String(proposed.meta_description || '').length + ' / 160 characters</p>' +
       (publishingEnabled ?
-        '<div class="hseo-actions"><button id="publish-proposal" class="hseo-button primary">Approve and publish these exact fields</button></div>' :
-        '<div class="hseo-warn">Publishing is locked on the production connection. This proposal has not changed BigCommerce. Review the text; publishing can be enabled separately after owner approval.</div>') +
+        '<div class="hseo-warn">Owner approval required. This action applies only to the product shown above and only to its page title and meta description.</div>' +
+        '<label style="display:flex;gap:10px;align-items:flex-start;margin:12px 0"><input id="owner-approval" type="checkbox"><span>I have reviewed the before-and-after values and approve these exact SEO fields for this product only.</span></label>' +
+        '<div class="hseo-actions"><button id="publish-proposal" class="hseo-button primary" disabled>Approve and publish this product</button></div>' :
+        '<div class="hseo-warn">Publishing is locked on the production connection. This proposal has not changed BigCommerce. Owner approval cannot bypass the service-side product authorization.</div>') +
       '</article>';
+    const approval = $('owner-approval');
     const publish = $('publish-proposal');
-    if (publish) publish.addEventListener('click', publishProposal);
+    if (approval && publish) {
+      approval.addEventListener('change', () => { publish.disabled = !approval.checked; });
+      publish.addEventListener('click', publishProposal);
+    }
   }
   async function generateProposal(id, button) {
     button.disabled = true;
@@ -152,13 +160,39 @@
         method: 'POST',
         body: JSON.stringify({ approved: true, approvalToken: activeProposal.approvalToken })
       });
-      $('proposal-area').innerHTML = '<div class="hseo-status good">Published and verified in BigCommerce. Reload the product catalog to confirm the saved metadata.</div>';
+      activeRollback = result.rollbackToken ? { productId: activeProposal.product.id, token: result.rollbackToken } : null;
+      $('proposal-area').innerHTML = '<div class="hseo-status good">Published and verified in BigCommerce for this product only.</div>' +
+        (activeRollback ? '<div class="hseo-actions" style="margin-top:12px"><button id="rollback-seo" class="hseo-button">Roll back this SEO change</button></div>' : '') +
+        '<p class="hseo-muted">The rollback token is held only in this page session. Keep this page open if you may need to reverse the change.</p>';
+      if (activeRollback) $('rollback-seo').addEventListener('click', rollbackPublishedSeo);
       activeProposal = null;
       await loadProducts(currentPage);
     } catch (error) {
       $('proposal-area').innerHTML = '<div class="hseo-warn">' + esc(error.message) + '</div>';
       button.disabled = false;
       button.textContent = 'Approve and publish these exact fields';
+    }
+  }
+
+
+  async function rollbackPublishedSeo() {
+    if (!activeRollback?.token) return;
+    if (!window.confirm('Roll back the SEO title and meta description for this product to the exact values saved before publishing?')) return;
+    const button = $('rollback-seo');
+    button.disabled = true;
+    button.textContent = 'Rolling back and verifying…';
+    try {
+      const result = await api('/api/hayspear/products/' + encodeURIComponent(activeRollback.productId) + '/rollback', {
+        method: 'POST', body: JSON.stringify({ rollbackToken: activeRollback.token })
+      });
+      if (!result.rolledBack || !result.verified) throw new Error('Rollback was not confirmed as verified. Check the product in BigCommerce before retrying.');
+      activeRollback = null;
+      $('proposal-area').innerHTML = '<div class="hseo-status good">Previous SEO values restored and verified in BigCommerce.</div>';
+      await loadProducts(currentPage);
+    } catch (error) {
+      $('proposal-area').innerHTML += '<div class="hseo-warn">' + esc(error.message) + '</div>';
+      button.disabled = false;
+      button.textContent = 'Roll back this SEO change';
     }
   }
 
