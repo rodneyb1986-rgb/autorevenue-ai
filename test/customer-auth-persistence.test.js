@@ -54,3 +54,10 @@ test('Hayspear publish and rollback finalization remain tenant and project scope
   assert.match(server, /status='published'.*WHERE id=\$1 AND customer_id=\$3 AND project_id=\$4 AND product_id=\$5 AND status='proposed'/);
   assert.match(server, /status='rolled_back'.*WHERE id=\$1 AND customer_id=\$2 AND project_id=\$3 AND product_id=\$4 AND status='published'/);
 });
+
+test('customer logout revokes the persisted PostgreSQL session', () => {
+  const match = server.match(/app\.post\('\/api\/customer\/logout',[\s\S]*?\n\}\);/);
+  assert.ok(match, 'customer logout route exists');
+  assert.match(match[0], /DELETE FROM autorevenue_ai_customer_sessions WHERE token_hash=\$1/);
+  assert.doesNotMatch(match[0], /saveState\(next\)/);
+});
