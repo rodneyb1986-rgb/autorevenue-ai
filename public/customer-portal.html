@@ -29,6 +29,53 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
 .project-report-dropdown[open]>summary:before{content:"−"}
 .project-report-dropdown>.project-reports{padding:0 13px 13px}
 
+
+/* Responsive SEO workspace and recommendation review: rules belong in this page's inline stylesheet */
+#account{display:block;width:100%;min-width:0;max-width:100%}
+#seo-workspace{display:block;width:100%;min-width:0;max-width:100%;overflow-x:hidden}
+#seo-projects,.item[data-project],.hayspear-catalog{width:100%;min-width:0;max-width:100%}
+.hayspear-catalog .table-wrap{width:100%;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.hayspear-catalog table{width:100%;border-collapse:collapse}
+.seo-ai-review{display:block;width:100%;max-width:100%;min-width:0;margin:16px 0;padding:16px;box-sizing:border-box;border:1px solid #42617e;border-radius:14px;background:linear-gradient(150deg,#13243a,#0c1728);color:var(--text);overflow-wrap:anywhere}
+.seo-ai-review *{box-sizing:border-box;min-width:0;max-width:100%}
+.seo-ai-review-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.seo-ai-review-head h3{margin:9px 0 3px}
+.seo-ai-review-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:13px}
+.seo-ai-review-grid article,.seo-ai-review-section{min-width:0;padding:12px;border:1px solid #2b4059;border-radius:10px;background:#0b1728;overflow-wrap:anywhere}
+.seo-ai-review h4{margin:0 0 7px;color:#9fd9e8;font-size:12px}
+.seo-ai-review p,.seo-ai-review li{font-size:12px;line-height:1.6;overflow-wrap:anywhere;word-break:break-word}
+.seo-ai-review-section{margin-top:10px}
+.seo-gsc-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0}
+.seo-gsc-metrics span{padding:10px;border:1px solid #29425e;border-radius:8px;background:#101f32;font-size:11px;color:#b8cbe0}
+.seo-gsc-metrics strong{display:block;font-size:17px;color:#f4f8ff}
+.seo-gsc-queries{display:grid;gap:6px;margin:10px 0}
+.seo-gsc-queries>div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px;border:1px solid #263b56;border-radius:7px;background:#0b1728;font-size:11px}
+.seo-gsc-queries>div span{color:#9eb3cc;text-align:right;overflow-wrap:anywhere}
+@media(max-width:760px){
+ .wrap{width:calc(100vw - 24px);max-width:calc(100vw - 24px);margin-left:12px;margin-right:12px}
+ #account,#seo-workspace,#seo-projects,.item[data-project]{width:100%;min-width:0;max-width:100%}
+ .seo-ai-review{width:100%;margin-left:0;margin-right:0;padding:12px}
+ .seo-ai-review-grid{grid-template-columns:minmax(0,1fr)}
+ .seo-gsc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .seo-gsc-queries>div{display:grid}
+ .seo-gsc-queries>div span{text-align:left}
+ .hayspear-catalog .table-wrap{overflow:visible}
+ .hayspear-catalog .table-wrap table{display:block;width:100%;min-width:0;table-layout:fixed}
+ .hayspear-catalog .table-wrap thead{display:none}
+ .hayspear-catalog .table-wrap tbody{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+ .hayspear-catalog .table-wrap tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 12px;padding:12px;border:1px solid #263b56;border-radius:10px;background:#0b1728;min-width:0}
+ .hayspear-catalog .table-wrap td{display:block;min-width:0;padding:0;border:0;font-size:11px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word}
+ .hayspear-catalog .table-wrap td:before{display:block;margin-bottom:3px;color:#82a4c6;font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.04em}
+ .hayspear-catalog .table-wrap td:nth-child(1):before{content:"Product"}
+ .hayspear-catalog .table-wrap td:nth-child(2):before{content:"SKU"}
+ .hayspear-catalog .table-wrap td:nth-child(3):before{content:"Page title"}
+ .hayspear-catalog .table-wrap td:nth-child(4):before{content:"Meta description"}
+ .hayspear-catalog .table-wrap td:nth-child(5):before{content:"Visibility"}
+ .hayspear-catalog .table-wrap td:nth-child(6){grid-column:1/-1}
+ .hayspear-catalog .table-wrap td:nth-child(6):before{content:"Actions"}
+ .hayspear-catalog .table-wrap td:nth-child(6) .btn{display:block;width:100%;margin:4px 0;white-space:normal}
+}
+
 </style>
 </head>
 <body>
