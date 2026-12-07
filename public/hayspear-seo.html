@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0b1020">
+<title>Hayspear SEO Repair | AutoRevenue AI</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+.hseo-wrap{max-width:1500px;margin:0 auto;padding:24px}.hseo-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.hseo-panel{background:var(--panel,#111e32);border:1px solid var(--line,#293b57);border-radius:14px;padding:18px;margin:18px 0}.hseo-status{padding:12px 14px;border-radius:10px;background:#182b42;margin-top:12px}.hseo-status.good{border:1px solid #26745c}.hseo-status.bad{border:1px solid #8b4b4b}.hseo-table{width:100%;border-collapse:collapse;min-width:850px}.hseo-table th,.hseo-table td{text-align:left;padding:11px;border-bottom:1px solid var(--line,#293b57);vertical-align:top;font-size:13px}.hseo-table th{color:#8ddcf0}.hseo-table td small{display:block;color:#9fb0c6;margin-top:4px}.hseo-scroll{overflow-x:auto}.hseo-field{white-space:normal;min-width:170px;max-width:280px;overflow-wrap:anywhere}.hseo-actions{display:flex;gap:8px;flex-wrap:wrap}.hseo-proposal{border:1px solid #42617e;border-radius:12px;padding:16px;margin:14px 0;background:#0d192a}.hseo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.hseo-value{padding:12px;background:#111f33;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}.hseo-label{display:block;font-size:11px;color:#91a9c5;text-transform:uppercase;letter-spacing:.07em;margin-bottom:5px}.hseo-muted{color:#9fb0c6;font-size:13px}.hseo-button{border:1px solid #45627e;border-radius:8px;padding:9px 12px;background:#203751;color:#f1f6ff;cursor:pointer}.hseo-button.primary{background:#246b83;border-color:#3588a3}.hseo-button:disabled{opacity:.45;cursor:not-allowed}.hseo-warn{border-left:3px solid #d49a43;padding:10px 12px;background:#2a2418;color:#f4d7a1;border-radius:6px;font-size:13px}.hseo-proposal h3{margin-top:0}.hseo-pager{display:flex;align-items:center;gap:10px;margin-top:12px}@media(max-width:700px){.hseo-wrap{padding:12px}.hseo-grid{grid-template-columns:1fr}.hseo-panel{padding:13px}}
+</style>
+</head>
+<body>
+<main class="hseo-wrap">
+<header class="hseo-head">
+<div><div class="eyebrow">AUTOREVENUE AI · HAYSPEAR.COM</div><h1>Hayspear SEO Repair</h1><p class="hseo-muted">Read the live BigCommerce catalog, generate evidence-grounded metadata recommendations, and review each proposed change.</p></div>
+<div class="hseo-actions"><a class="hseo-button" href="/admin">Back to AutoRevenue</a><button id="check" class="hseo-button primary">Check connections</button></div>
+</header>
+<section class="hseo-panel">
+<h2>Connection status</h2>
+<div id="status" class="hseo-status">Checking connection…</div>
+<p class="hseo-muted">The SEO Manager is configured to prevent product writes until the owner authorizes publishing. Catalog access and recommendation generation do not change Hayspear.</p>
+</section>
+<section class="hseo-panel">
+<div class="hseo-head"><div><h2>BigCommerce product catalog</h2><p class="hseo-muted">Load products and create an SEO proposal for an individual product.</p></div><div class="hseo-actions"><button id="load" class="hseo-button primary">Load products</button><button id="categories" class="hseo-button">Load categories</button></div></div>
+<div id="catalog-message" class="hseo-muted">No products loaded yet.</div>
+<div class="hseo-scroll"><table class="hseo-table"><thead><tr><th>Product</th><th>SKU</th><th>Current page title</th><th>Current meta description</th><th>Action</th></tr></thead><tbody id="products"></tbody></table></div>
+<div class="hseo-pager"><button id="previous" class="hseo-button" disabled>Previous</button><span id="page-label" class="hseo-muted">Page 0</span><button id="next" class="hseo-button" disabled>Next</button></div>
+<div id="categories-list"></div>
+</section>
+<section class="hseo-panel">
+<h2>Recommendation review</h2>
+<p class="hseo-muted">AI recommendations are proposals, not published changes. Review the before-and-after fields before approving anything.</p>
+<div id="proposal-area"><p class="hseo-muted">Choose Generate recommendation beside a product.</p></div>
+</section>
+</main>
+<script src="/hayspear-seo.js" defer></script>
+</body>
+</html>
