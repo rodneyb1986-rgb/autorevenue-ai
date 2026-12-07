@@ -359,7 +359,10 @@ html{scroll-padding-top:88px}
 
 
 /* In-page AI product SEO recommendation review */
-.seo-ai-review{margin:16px 0;padding:18px;border:1px solid #42617e;border-radius:14px;background:linear-gradient(150deg,#13243a,#0c1728);color:var(--text,#f3f7ff);box-shadow:0 14px 34px #0003}
+.hayspear-catalog{display:block;width:100%;min-width:0}
+.hayspear-catalog>.item{display:block;width:100%;min-width:0;box-sizing:border-box}
+.seo-ai-review{display:block;align-self:stretch;grid-column:1/-1;width:100%;max-width:none;min-width:0;box-sizing:border-box;margin:16px 0;padding:18px;border:1px solid #42617e;border-radius:14px;background:linear-gradient(150deg,#13243a,#0c1728);color:var(--text,#f3f7ff);box-shadow:0 14px 34px #0003}
+
 .seo-ai-review-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
 .seo-ai-review-head h3{margin:9px 0 3px;font-size:19px}
 .seo-ai-review-head p{margin:0}
