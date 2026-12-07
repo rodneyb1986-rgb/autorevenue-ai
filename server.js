@@ -501,26 +501,51 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
   const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
   const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
   const properties=await searchConsoleProperties({accessToken});
-  const project=new URL(website),projectHost=project.hostname.toLowerCase().replace(/^www\./,'');
-  const matching=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase().replace(/^www\./,''):new URL(value).hostname.toLowerCase().replace(/^www\./,'');return host===projectHost;}catch{return false;}});
-  const property=matching.find(item=>String(item.siteUrl||'').startsWith('sc-domain:'))||matching.find(item=>{try{return new URL(item.siteUrl).protocol===project.protocol;}catch{return false;}})||null;
-  if(!property)return unavailable('No accessible Search Console property matches '+projectHost+'.');
-  const target=new URL(productUrl,project);
-  if(target.hostname.toLowerCase().replace(/^www\./,'')!==projectHost)return unavailable('The product URL does not belong to the connected website property.');
+  const project=new URL(website),target=new URL(productUrl,project);
+  const host=value=>String(value||'').toLowerCase().replace(/^www\./,'');
+  const projectHost=host(project.hostname),targetHost=host(target.hostname);
+  if(targetHost!==projectHost)return unavailable('The product URL does not belong to the connected website property.');
+  const candidates=properties.filter(item=>{
+   try {
+    const value=String(item.siteUrl||'');
+    if(value.startsWith('sc-domain:'))return host(value.slice(10))===projectHost;
+    const propertyUrl=new URL(value);
+    return host(propertyUrl.hostname)===projectHost;
+   } catch{return false;}
+  });
+  if(!candidates.length)return unavailable('No accessible Search Console property matches '+projectHost+'.');
   const normalize=value=>{try{const u=new URL(value);u.search='';u.hash='';u.hostname=u.hostname.toLowerCase().replace(/^www\./,'');if(u.pathname.length>1)u.pathname=u.pathname.replace(/\/+$/,'');return u.origin.toLowerCase()+u.pathname;}catch{return '';}};
-  const targetUrl=normalize(target.href),endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
-  const endpoint='https://searchconsole.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property.siteUrl)+'/searchAnalytics/query';
-  const response=await fetch(endpoint,{method:'POST',headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},body:JSON.stringify({startDate,endDate,dimensions:['page','query'],rowLimit:1000,dataState:'final'}),signal:AbortSignal.timeout(20000)});
-  const data=await response.json().catch(()=>({}));
-  if(!response.ok){const googleMessage=String(data?.error?.message||data?.error?.status||data?.message||'Google did not provide an error explanation.').replace(/[\\r\\n]+/g,' ').slice(0,260);return unavailable('Search Console query report could not be retrieved (HTTP '+response.status+'): '+googleMessage);}
-  const rows=(Array.isArray(data.rows)?data.rows:[]).filter(row=>normalize(row.keys?.[0]||'')===targetUrl);
-  if(!rows.length)return {...unavailable('No product-page query rows were returned for this URL in the selected 28-day window.'),siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown'};
-  const total=rows.reduce((acc,row)=>({clicks:acc.clicks+(Number(row.clicks)||0),impressions:acc.impressions+(Number(row.impressions)||0),weightedPosition:acc.weightedPosition+(Number(row.position)||0)*(Number(row.impressions)||0)}),{clicks:0,impressions:0,weightedPosition:0});
-  const queries=rows.map(row=>({query:String(row.keys?.[1]||''),clicks:Number(row.clicks)||0,impressions:Number(row.impressions)||0,ctr:Number(row.ctr)||0,position:Number(row.position)||0})).filter(row=>row.query).sort((a,b)=>b.impressions-a.impressions||b.clicks-a.clicks).slice(0,15);
-  return {available:true,siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown',clicks:total.clicks,impressions:total.impressions,ctr:total.impressions?total.clicks/total.impressions:0,averagePosition:total.impressions?total.weightedPosition/total.impressions:null,queries,note:'Exact product URL match only. Search Console data is limited to returned rows and may omit anonymized queries; average position is not a guaranteed rank.'};
+  const targetUrl=normalize(target.href);
+  const prefixCandidates=candidates.filter(item=>{
+   try {
+    if(String(item.siteUrl||'').startsWith('sc-domain:'))return false;
+    const p=new URL(item.siteUrl);
+    return p.protocol===target.protocol&&host(p.hostname)===targetHost&&target.pathname.startsWith(p.pathname.endsWith('/')?p.pathname:p.pathname+'/');
+   } catch{return false;}
+  });
+  const domainCandidates=candidates.filter(item=>String(item.siteUrl||'').startsWith('sc-domain:'));
+  const ordered=[...prefixCandidates,...domainCandidates,...candidates.filter(x=>!prefixCandidates.includes(x)&&!domainCandidates.includes(x))];
+  const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
+  let lastError=null;
+  for(const property of ordered){
+   const endpoint='https://searchconsole.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property.siteUrl)+'/searchAnalytics/query';
+   const response=await fetch(endpoint,{method:'POST',headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},body:JSON.stringify({startDate,endDate,dimensions:['page','query'],rowLimit:1000,dataState:'final'}),signal:AbortSignal.timeout(20000)});
+   const data=await response.json().catch(()=>({}));
+   if(!response.ok){
+    const googleMessage=String(data?.error?.message||data?.error?.status||data?.message||'Google did not provide an error explanation.').replace(/[\r\n]+/g,' ').slice(0,260);
+    lastError='Property '+property.siteUrl+' returned HTTP '+response.status+': '+googleMessage;
+    continue;
+   }
+   const rows=(Array.isArray(data.rows)?data.rows:[]).filter(row=>normalize(row.keys?.[0]||'')===targetUrl);
+   if(!rows.length)continue;
+   const total=rows.reduce((acc,row)=>({clicks:acc.clicks+(Number(row.clicks)||0),impressions:acc.impressions+(Number(row.impressions)||0),weightedPosition:acc.weightedPosition+(Number(row.position)||0)*(Number(row.impressions)||0)}),{clicks:0,impressions:0,weightedPosition:0});
+   const queries=rows.map(row=>({query:String(row.keys?.[1]||''),clicks:Number(row.clicks)||0,impressions:Number(row.impressions)||0,ctr:Number(row.ctr)||0,position:Number(row.position)||0})).filter(row=>row.query).sort((a,b)=>b.impressions-a.impressions||b.clicks-a.clicks).slice(0,15);
+   return {available:true,siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown',clicks:total.clicks,impressions:total.impressions,ctr:total.impressions?total.clicks/total.impressions:0,averagePosition:total.impressions?total.weightedPosition/total.impressions:null,queries,note:'Exact product URL match only. Search Console data is limited to returned rows and may omit anonymized queries; average position is not a guaranteed rank.'};
+  }
+  if(lastError)return unavailable(lastError+' The domain property shown in Search Console is marked Not verified. Verify the domain property or add and verify the exact HTTPS URL-prefix property for the canonical Hayspear site.');
+  return {...unavailable('Google access succeeded, but no query rows were returned for this exact product URL in the selected 28-day window. Check that the selected Search Console property covers the product URL.'),pageUrl:target.href,startDate,endDate};
  } catch(error){return unavailable(String(error.message||'Search Console evidence is unavailable').slice(0,260));}
 }
-
 app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
