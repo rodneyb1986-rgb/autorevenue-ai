@@ -6,10 +6,10 @@ Date: 2026-12-07
 
 Branch: `reconcile/test-production-integration-2026-12-07`
 Base: `autorevenue-ai-2.0-test`
-Current head: `68d5c5115fc5290f2bf39ca4a46dff53b4b4eddc`
+Latest branch commit: `36bf8331533c3c392a98943ad2ddd8d1e49f290f` (documentation update); latest code commit tested: `68d5c5115fc5290f2bf39ca4a46dff53b4b4eddc`
 Draft pull request: [#26 — Reconcile customer auth persistence and tenant-scoped writes](https://github.com/rodneyb1986-rgb/autorevenue-ai/pull/26)
 
-The branch is 8 commits ahead of the test branch and 0 commits behind it. The pull request is draft-only and has not been merged.
+The branch is 9 commits ahead of the test branch and 0 commits behind it. The pull request is draft-only and has not been merged.
 
 ## Implemented changes
 
@@ -46,7 +46,7 @@ The branch is 8 commits ahead of the test branch and 0 commits behind it. The pu
 
 ## Automated verification
 
-GitHub Actions run [#547](https://github.com/rodneyb1986-rgb/autorevenue-ai/actions/runs/47924999690) completed successfully on head commit `68d5c5115fc5290f2bf39ca4a46dff53b4b4eddc`.
+GitHub Actions run [#549](https://github.com/rodneyb1986-rgb/autorevenue-ai/actions/runs/47925098981) completed successfully on the latest branch commit `36bf8331533c3c392a98943ad2ddd8d1e49f290f`. The run included the server syntax check and all unit tests: **104 passed, 0 failed**.
 
 Successful steps:
 - Dependency installation
@@ -61,6 +61,14 @@ Both production and test services have `DATABASE_URL`, `APP_SESSION_SECRET`, `ST
 Production-only key names include `SEO_AUTO_PUBLISH_METADATA` and production SEO publishing configuration. Test-only key names include `SEO_PILOT_EMAILS`, `SEO_PILOT_ENABLED`, and `SEO_PILOT_TIER`. The test service also has Hayspear manager credential key names, but the explicit sandbox publishing gate variables are not present in its service-level environment key list. No Hayspear publishing was attempted.
 
 Environment-variable values, database connection strings, Stripe keys, webhook secrets, OAuth secrets, and admin credentials were not read or changed.
+
+## Render database isolation check
+
+Render lists two separately named AutoRevenue databases:
+- Test: `autorevenue_ai_test_db`, Ohio.
+- Production: `autorevenue_ai_production_db`, Oregon.
+
+The test Render service and test database are both in Ohio; the production service and production database are both in Oregon. This is consistent with the intended separation, but it does not prove which database each service's `DATABASE_URL` points to. Render's safe environment inventory exposes the variable name, not its value. The read-only query attempt against the test database was blocked by its IP allowlist; no allowlist change was made. Therefore database binding remains an explicit pre-merge verification gate.
 
 ## Not yet done — intentionally gated
 
