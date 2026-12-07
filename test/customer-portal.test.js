@@ -77,9 +77,10 @@ test('customer portal exposes a one-click full SEO analysis workflow', () => {
 
 test('customer SEO audit enriches reports only with verified same-host Google evidence', () => {
   assert.match(server, /audit\.integrations=\{searchConsole:/);
-  assert.match(server, /matchingProperties\.find\(item=>/);
-  assert.match(server, /projectProtocol/);
-  assert.match(server, /Only a Search Console property with a different URL scheme is available/);
+  assert.match(server, /const prefixProperties=matchingProperties\.filter/);
+  assert.match(server, /const ordered=\[/);
+  assert.match(server, /selectedReport=await searchConsoleReport/);
+  assert.match(server, /propertiesAvailable:matchingProperties\.map/);
   assert.match(server, /host===projectHost/);
   assert.match(server, /PageSpeed Insights was not run/);
   assert.match(server, /integrations:\{/);
