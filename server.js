@@ -28,7 +28,6 @@ const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
 const attempts = new Map();
 const googleOAuthStates = new Map();
-const customerGoogleOAuthStates = new Map();
 let requestCount = 0;
 // Process-local capability used only by the background SEO worker to call the
 // customer audit route without consuming a second customer-facing rate-limit slot.
@@ -226,6 +225,23 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+    const customerAuthMigration = await pool.query("SELECT 1 FROM autorevenue_ai_schema_migrations WHERE version = '20261207_customer_auth'");
+    if (!customerAuthMigration.rowCount) {
+      const migrationClient = await pool.connect();
+      try {
+        await migrationClient.query('BEGIN');
+        const migrationSql = fs.readFileSync(path.join(__dirname, 'db', 'migrations', '20261207_customer_auth.sql'), 'utf8');
+        await migrationClient.query(migrationSql);
+        await migrationClient.query("INSERT INTO autorevenue_ai_schema_migrations (version) VALUES ('20261207_customer_auth') ON CONFLICT (version) DO NOTHING");
+        await migrationClient.query('COMMIT');
+      } catch (migrationError) {
+        await migrationClient.query('ROLLBACK');
+        throw migrationError;
+      } finally {
+        migrationClient.release();
+      }
+    }
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
     const previousProbe = await pool.query('SELECT startup_id FROM autorevenue_ai_persistence_probe WHERE id = 1');
@@ -605,14 +621,28 @@ app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => 
     if (!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET) return res.status(503).json({error:'Google OAuth is not configured on this service.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const stateToken=crypto.randomBytes(32).toString('hex');
-    customerGoogleOAuthStates.set(stateToken,{customerId:tenant.id,expiresAt:Date.now()+10*60*1000});
+    await pool.query(
+      'INSERT INTO autorevenue_ai_customer_google_oauth_states (state_hash,customer_id,expires_at) VALUES ($1,$2,now()+make_interval(mins => 10))',
+      [sha256(stateToken),tenant.id]
+    );
     res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state:stateToken})});
   } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
 });
 app.get('/api/customer/seo/google/callback', async(req,res) => {
-  const stateToken=String(req.query.state||''), pending=customerGoogleOAuthStates.get(stateToken);
-  customerGoogleOAuthStates.delete(stateToken);
-  if(!pending||pending.expiresAt<Date.now()) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+  const stateToken=String(req.query.state||'');
+  if (!pool || !/^[a-f0-9]{64}$/i.test(stateToken)) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+  let pending;
+  try {
+    const consumed = await pool.query(
+      'DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING customer_id',
+      [sha256(stateToken)]
+    );
+    if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+    pending = {customerId:consumed.rows[0].customer_id};
+  } catch (error) {
+    console.error('Customer Google OAuth state lookup failed:',error.message);
+    return res.status(503).send('Customer Google connection is temporarily unavailable. Return to your customer portal and reconnect.');
+  }
   try {
     if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
     const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:customerGoogleOAuthRedirectUri()});
