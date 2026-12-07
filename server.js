@@ -259,6 +259,42 @@ async function initStorage() {
       await pool.query('INSERT INTO autorevenue_ai_state (id, payload) VALUES (1, $1)', [state]);
       console.log('Initial PostgreSQL state created; imported legacy JSON records when available.');
     }
+    // Migrate legacy customer bearer-token hashes out of the shared JSONB state.
+    // Existing unexpired links and sessions remain valid after this migration.
+    const legacyLoginTokens = Array.isArray(state.customerLoginTokens) ? state.customerLoginTokens : [];
+    const legacyCustomerSessions = Array.isArray(state.customerSessions) ? state.customerSessions : [];
+    if (legacyLoginTokens.length || legacyCustomerSessions.length) {
+      const migrationClient = await pool.connect();
+      try {
+        await migrationClient.query('BEGIN');
+        for (const item of legacyLoginTokens) {
+          if (!/^[a-f0-9]{64}$/i.test(String(item.tokenHash || '')) || !item.email || !item.expiresAt) continue;
+          await migrationClient.query(
+            'INSERT INTO autorevenue_ai_customer_login_tokens (token_hash,email,expires_at,created_at,used_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (token_hash) DO NOTHING',
+            [item.tokenHash, normalizeCustomerEmail(item.email), item.expiresAt, item.createdAt || new Date().toISOString(), item.usedAt || null]
+          );
+        }
+        for (const item of legacyCustomerSessions) {
+          if (!/^[a-f0-9]{64}$/i.test(String(item.tokenHash || '')) || !item.email || !item.expiresAt) continue;
+          await migrationClient.query(
+            'INSERT INTO autorevenue_ai_customer_sessions (token_hash,email,created_at,expires_at) VALUES ($1,$2,$3,$4) ON CONFLICT (token_hash) DO NOTHING',
+            [item.tokenHash, normalizeCustomerEmail(item.email), item.createdAt || new Date().toISOString(), item.expiresAt]
+          );
+        }
+        await migrationClient.query("UPDATE autorevenue_ai_state SET payload = jsonb_set(jsonb_set(payload, '{customerLoginTokens}', '[]'::jsonb, true), '{customerSessions}', '[]'::jsonb, true), updated_at = now() WHERE id = 1");
+        await migrationClient.query('COMMIT');
+        state.customerLoginTokens = [];
+        state.customerSessions = [];
+      } catch (migrationError) {
+        await migrationClient.query('ROLLBACK');
+        throw migrationError;
+      } finally {
+        migrationClient.release();
+      }
+    }
+    await pool.query('DELETE FROM autorevenue_ai_customer_login_tokens WHERE expires_at < now() OR used_at IS NOT NULL');
+    await pool.query('DELETE FROM autorevenue_ai_customer_sessions WHERE expires_at < now()');
+    await pool.query('DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE expires_at < now()');
     await pool.query('DELETE FROM autorevenue_ai_sessions WHERE expires_at < now()');
     storageReady = true;
     console.log('Persistent PostgreSQL storage connected.');
