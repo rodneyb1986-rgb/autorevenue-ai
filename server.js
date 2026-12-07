@@ -842,19 +842,30 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
         const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
         const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
         const properties=await searchConsoleProperties({accessToken});
-        const projectProtocol=new URL(owned.rows[0].website).protocol;
-        const matchingProperties=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase():new URL(value).hostname.toLowerCase();return host===projectHost;}catch{return false;}});
-        // Prefer a domain property, then the project's canonical scheme. Never silently
-        // select an HTTP URL-prefix property for an HTTPS-canonical website.
-        const matching=matchingProperties.find(item=>String(item.siteUrl||'').startsWith('sc-domain:'))
-          ||matchingProperties.find(item=>{try{return new URL(item.siteUrl).protocol===projectProtocol;}catch{return false;}})
-          ||null;
-        if(matching){
-          const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
-          const report=await searchConsoleReport({accessToken,siteUrl:matching.siteUrl,startDate,endDate});
-          report.keywordOpportunities=buildKeywordOpportunities(report);
-          audit.integrations.searchConsole={available:true,...report,propertiesAvailable:matchingProperties.map(item=>item.siteUrl)};
-        }else audit.integrations.searchConsole={available:false,reason:matchingProperties.length?'Only a Search Console property with a different URL scheme is available. The audited site uses '+projectProtocol+'; add or grant access to its HTTPS URL-prefix property or the sc-domain property.':'Google is connected, but no verified Search Console property matches this project hostname.',propertiesChecked:properties.length,matchingHostProperties:matchingProperties.map(item=>item.siteUrl)};
+        const projectUrl=new URL(owned.rows[0].website);
+        const normalizeHost=value=>String(value||'').toLowerCase().replace(/^www\./,'');
+        const matchingProperties=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10):new URL(value).hostname;return normalizeHost(host)===normalizeHost(projectUrl.hostname);}catch{return false;}});
+        const prefixProperties=matchingProperties.filter(item=>{try{return !String(item.siteUrl||'').startsWith('sc-domain:');}catch{return false;}});
+        const ordered=[
+          ...prefixProperties.filter(item=>{try{const p=new URL(item.siteUrl);return p.protocol===projectUrl.protocol&&normalizeHost(p.hostname)===normalizeHost(projectUrl.hostname)&&projectUrl.pathname.startsWith(p.pathname.endsWith('/')?p.pathname:p.pathname+'/');}catch{return false;}}),
+          ...prefixProperties.filter(item=>!prefixProperties.some(first=>first===item&&false)),
+          ...matchingProperties.filter(item=>String(item.siteUrl||'').startsWith('sc-domain:'))
+        ].filter((item,index,array)=>array.findIndex(other=>other.siteUrl===item.siteUrl)===index);
+        let selectedReport=null,lastPropertyError=null;
+        for(const property of ordered){
+          try{
+            const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
+            selectedReport=await searchConsoleReport({accessToken,siteUrl:property.siteUrl,startDate,endDate});
+            selectedReport.keywordOpportunities=buildKeywordOpportunities(selectedReport);
+            selectedReport.selectedPropertyPermission=property.permissionLevel||'unknown';
+            break;
+          }catch(propertyError){
+            lastPropertyError='Property '+property.siteUrl+' ['+(property.permissionLevel||'unknown')+'] failed: '+String(propertyError.message||'Search Console query failed').slice(0,220);
+          }
+        }
+        if(selectedReport){
+          audit.integrations.searchConsole={available:true,...selectedReport,propertiesAvailable:matchingProperties.map(item=>({siteUrl:item.siteUrl,permissionLevel:item.permissionLevel||'unknown'}))};
+        }else audit.integrations.searchConsole={available:false,reason:ordered.length?(lastPropertyError||'All matching Search Console properties failed.'):'Google OAuth did not list any Search Console properties matching '+projectUrl.hostname+'.',propertiesAvailable:matchingProperties.map(item=>({siteUrl:item.siteUrl,permissionLevel:item.permissionLevel||'unknown'}))};
       }catch(error){audit.integrations.searchConsole={available:false,reason:String(error.message||'Search Console lookup failed').slice(0,300)};}
     }
     if(process.env.GOOGLE_PAGESPEED_API_KEY){
