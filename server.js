@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const Stripe = require('stripe');
+const { isStripeTestKey } = require('./lib/stripe-mode');
 const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
@@ -50,11 +51,11 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   try {
     if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return res.status(503).send('Stripe webhook is not configured.');
     const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
-    const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
-    if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) return res.status(503).send('Stripe mode and secret key do not match.');
+    if (stripeMode !== 'test' || !isStripeTestKey(process.env.STRIPE_SECRET_KEY, stripeMode)) return res.status(503).send('This isolated service accepts Stripe test-mode credentials only.');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
     const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
     signatureVerified = true;
+    if (event.livemode !== false) return res.status(403).send('Live-mode Stripe events are not accepted by this test service.');
     if (!pool) return res.status(503).send('Persistent storage is required for safe webhook processing.');
     claimedEventId = event.id;
     const claim = await pool.query(`INSERT INTO autorevenue_ai_stripe_events (event_id, event_type, status, created_at, updated_at) VALUES ($1, $2, 'processing', now(), now()) ON CONFLICT (event_id) DO UPDATE SET status = 'processing', updated_at = now() WHERE autorevenue_ai_stripe_events.status = 'failed' OR (autorevenue_ai_stripe_events.status = 'processing' AND autorevenue_ai_stripe_events.updated_at < now() - interval '10 minutes') RETURNING event_id`, [event.id, event.type]);
@@ -1452,10 +1453,11 @@ async function sendDigitalDeliveryEmail(order) {
   }
 }
 function getStripeClient() {
-  if (!process.env.STRIPE_SECRET_KEY) throw new Error('Stripe is not configured. Add STRIPE_SECRET_KEY in Render.');
   const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
-  const expectedPrefix = stripeMode === 'live' ? 'sk_live_' : 'sk_test_';
-  if (!['test', 'live'].includes(stripeMode) || !process.env.STRIPE_SECRET_KEY.startsWith(expectedPrefix)) throw new Error('Stripe mode and secret key do not match.');
+  if (!process.env.STRIPE_SECRET_KEY) throw new Error('Stripe is not configured. Add STRIPE_SECRET_KEY in Render.');
+  if (stripeMode !== 'test' || !isStripeTestKey(process.env.STRIPE_SECRET_KEY, stripeMode)) {
+    throw new Error('This isolated service accepts Stripe test-mode credentials only. Set STRIPE_MODE=test and use a Stripe test secret key.');
+  }
   return new Stripe(process.env.STRIPE_SECRET_KEY);
 }
 async function getStripeTransactionSnapshot(stripe) {
