@@ -31,6 +31,11 @@ test('SEO metadata is trimmed, bounded plain text', () => {
   assert.throws(() => cleanSeoText('x'.repeat(256), 'Page title', 255));
 });
 
+test('meta descriptions are limited to 160 characters', () => {
+  assert.equal(cleanSeoText('x'.repeat(160), 'Meta description', 160).length, 160);
+  assert.throws(() => cleanSeoText('x'.repeat(161), 'Meta description', 160));
+});
+
 test('product URLs are normalized only on the canonical Hayspear host', () => {
   assert.equal(normalizedUrl('/product/example/'), 'https://hayspear.com/product/example');
   assert.equal(normalizedUrl('https://attacker.example/product'), null);
