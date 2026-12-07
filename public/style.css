@@ -411,3 +411,14 @@ html{scroll-padding-top:88px}
  .hayspear-catalog .table-wrap td:nth-child(6):before{content:"Actions"}
  .hayspear-catalog .table-wrap td:nth-child(6) .btn{display:block;width:100%;margin:4px 0;white-space:normal}
 }
+
+
+/* Search Console evidence in product SEO review */
+.seo-gsc-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0}
+.seo-gsc-metrics span{padding:10px;border:1px solid #29425e;border-radius:8px;background:#101f32;font-size:11px;color:#b8cbe0}
+.seo-gsc-metrics strong{display:block;font-size:17px;color:#f4f8ff}
+.seo-gsc-queries{display:grid;gap:6px;margin:10px 0}
+.seo-gsc-queries>div{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid #263b56;border-radius:7px;background:#0b1728;font-size:11px}
+.seo-gsc-queries>div strong{min-width:0;overflow-wrap:anywhere}
+.seo-gsc-queries>div span{flex:0 0 auto;color:#9eb3cc;text-align:right}
+@media(max-width:600px){.seo-gsc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-gsc-queries>div{display:grid}.seo-gsc-queries>div span{text-align:left}}
