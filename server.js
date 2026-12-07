@@ -28,7 +28,6 @@ const DATA_FILE = path.join(__dirname, 'data', 'app-data.json');
 const sessions = new Map();
 const attempts = new Map();
 const googleOAuthStates = new Map();
-const customerGoogleOAuthStates = new Map();
 let requestCount = 0;
 // Process-local capability used only by the background SEO worker to call the
 // customer audit route without consuming a second customer-facing rate-limit slot.
@@ -226,6 +225,24 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+    const migrationClient = await pool.connect();
+    try {
+      await migrationClient.query('BEGIN');
+      await migrationClient.query("SELECT pg_advisory_xact_lock(hashtext('autorevenue_ai_customer_auth_20261207'))");
+      const customerAuthMigration = await migrationClient.query("SELECT 1 FROM autorevenue_ai_schema_migrations WHERE version = '20261207_customer_auth'");
+      if (!customerAuthMigration.rowCount) {
+        const migrationSql = fs.readFileSync(path.join(__dirname, 'db', 'migrations', '20261207_customer_auth.sql'), 'utf8');
+        await migrationClient.query(migrationSql);
+        await migrationClient.query("INSERT INTO autorevenue_ai_schema_migrations (version) VALUES ('20261207_customer_auth') ON CONFLICT (version) DO NOTHING");
+      }
+      await migrationClient.query('COMMIT');
+    } catch (migrationError) {
+      await migrationClient.query('ROLLBACK');
+      throw migrationError;
+    } finally {
+      migrationClient.release();
+    }
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
     const previousProbe = await pool.query('SELECT startup_id FROM autorevenue_ai_persistence_probe WHERE id = 1');
@@ -243,6 +260,42 @@ async function initStorage() {
       await pool.query('INSERT INTO autorevenue_ai_state (id, payload) VALUES (1, $1)', [state]);
       console.log('Initial PostgreSQL state created; imported legacy JSON records when available.');
     }
+    // Migrate legacy customer bearer-token hashes out of the shared JSONB state.
+    // Existing unexpired links and sessions remain valid after this migration.
+    const legacyLoginTokens = Array.isArray(state.customerLoginTokens) ? state.customerLoginTokens : [];
+    const legacyCustomerSessions = Array.isArray(state.customerSessions) ? state.customerSessions : [];
+    if (legacyLoginTokens.length || legacyCustomerSessions.length) {
+      const migrationClient = await pool.connect();
+      try {
+        await migrationClient.query('BEGIN');
+        for (const item of legacyLoginTokens) {
+          if (!/^[a-f0-9]{64}$/i.test(String(item.tokenHash || '')) || !item.email || !item.expiresAt) continue;
+          await migrationClient.query(
+            'INSERT INTO autorevenue_ai_customer_login_tokens (token_hash,email,expires_at,created_at,used_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (token_hash) DO NOTHING',
+            [item.tokenHash, normalizeCustomerEmail(item.email), item.expiresAt, item.createdAt || new Date().toISOString(), item.usedAt || null]
+          );
+        }
+        for (const item of legacyCustomerSessions) {
+          if (!/^[a-f0-9]{64}$/i.test(String(item.tokenHash || '')) || !item.email || !item.expiresAt) continue;
+          await migrationClient.query(
+            'INSERT INTO autorevenue_ai_customer_sessions (token_hash,email,created_at,expires_at) VALUES ($1,$2,$3,$4) ON CONFLICT (token_hash) DO NOTHING',
+            [item.tokenHash, normalizeCustomerEmail(item.email), item.createdAt || new Date().toISOString(), item.expiresAt]
+          );
+        }
+        await migrationClient.query("UPDATE autorevenue_ai_state SET payload = jsonb_set(jsonb_set(payload, '{customerLoginTokens}', '[]'::jsonb, true), '{customerSessions}', '[]'::jsonb, true), updated_at = now() WHERE id = 1");
+        await migrationClient.query('COMMIT');
+        state.customerLoginTokens = [];
+        state.customerSessions = [];
+      } catch (migrationError) {
+        await migrationClient.query('ROLLBACK');
+        throw migrationError;
+      } finally {
+        migrationClient.release();
+      }
+    }
+    await pool.query('DELETE FROM autorevenue_ai_customer_login_tokens WHERE expires_at < now() OR used_at IS NOT NULL');
+    await pool.query('DELETE FROM autorevenue_ai_customer_sessions WHERE expires_at < now()');
+    await pool.query('DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE expires_at < now()');
     await pool.query('DELETE FROM autorevenue_ai_sessions WHERE expires_at < now()');
     storageReady = true;
     console.log('Persistent PostgreSQL storage connected.');
@@ -357,14 +410,23 @@ async function sendCustomerMagicLink(email, rawToken) {
   if (!response.ok) throw new Error('Email provider returned HTTP ' + response.status);
 }
 async function customerSession(req, res, next) {
-  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const token = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
   if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(401).json({error:'Please sign in again.'});
-  const hash = sha256(token), now = Date.now();
-  const record = (state.customerSessions || []).find(x => x.tokenHash === hash && Date.parse(x.expiresAt) > now);
-  if (!record) return res.status(401).json({error:'Please sign in again.'});
-  req.customerEmail = record.email;
-  req.customerSessionHash = hash;
-  next();
+  if (!pool) return res.status(503).json({error:'Customer sign-in requires persistent storage.'});
+  const hash = sha256(token);
+  try {
+    const result = await pool.query(
+      'SELECT email FROM autorevenue_ai_customer_sessions WHERE token_hash=$1 AND expires_at>now()',
+      [hash]
+    );
+    if (!result.rowCount) return res.status(401).json({error:'Please sign in again.'});
+    req.customerEmail = result.rows[0].email;
+    req.customerSessionHash = hash;
+    next();
+  } catch (error) {
+    console.error('Customer session validation failed:', error.message);
+    res.status(503).json({error:'Customer sign-in is temporarily unavailable.'});
+  }
 }
 app.get('/', (req,res) => res.sendFile(path.join(PUBLIC,'marketing.html')));
 app.get('/admin', (req,res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.sendFile(path.join(PUBLIC,'index.html')); });
@@ -376,11 +438,13 @@ app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 100
     (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
     (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
   if (eligible) {
+    if (!pool) return res.status(503).json({error:'Customer sign-in requires persistent storage.'});
     const raw = crypto.randomBytes(32).toString('hex');
-    const next = structuredClone(state);
-    next.customerLoginTokens = (next.customerLoginTokens || []).filter(x => Date.parse(x.expiresAt) > Date.now() && !x.usedAt).slice(-100);
-    next.customerLoginTokens.push({tokenHash:sha256(raw),email,expiresAt:new Date(Date.now()+15*60*1000).toISOString(),createdAt:new Date().toISOString(),usedAt:null});
-    await saveState(next);
+    await pool.query('DELETE FROM autorevenue_ai_customer_login_tokens WHERE expires_at<now() OR used_at IS NOT NULL');
+    await pool.query(
+      'INSERT INTO autorevenue_ai_customer_login_tokens (token_hash,email,expires_at) VALUES ($1,$2,now()+make_interval(mins => 15))',
+      [sha256(raw),email]
+    );
     try { await sendCustomerMagicLink(email,raw); }
     catch (error) { console.error('Customer sign-in email failed:',error.message); }
   }
@@ -390,17 +454,33 @@ app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 100
 app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1000), async (req,res) => {
   const raw = String(req.body?.token || '');
   if (!/^[a-f0-9]{64}$/i.test(raw)) return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
-  const hash = sha256(raw), next = structuredClone(state);
-  const record = (next.customerLoginTokens || []).find(x => x.tokenHash === hash && !x.usedAt && Date.parse(x.expiresAt) > Date.now());
-  if (!record) return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
-  record.usedAt = new Date().toISOString();
-  const token = crypto.randomBytes(32).toString('hex');
-  next.customerSessions = (next.customerSessions || []).filter(x => Date.parse(x.expiresAt) > Date.now()).slice(-500);
-  next.customerSessions.push({tokenHash:sha256(token),email:record.email,createdAt:new Date().toISOString(),expiresAt:new Date(Date.now()+30*24*60*60*1000).toISOString()});
-  await saveState(next);
-  res.json({token,expiresIn:30*24*60*60});
+  if (!pool) return res.status(503).json({error:'Customer sign-in requires persistent storage.'});
+  const hash = sha256(raw), token = crypto.randomBytes(32).toString('hex'), sessionHash = sha256(token);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      'UPDATE autorevenue_ai_customer_login_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() RETURNING email',
+      [hash]
+    );
+    if (!claimed.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
+    }
+    await client.query(
+      'INSERT INTO autorevenue_ai_customer_sessions (token_hash,email,expires_at) VALUES ($1,$2,now()+make_interval(days => 30))',
+      [sessionHash,claimed.rows[0].email]
+    );
+    await client.query('COMMIT');
+    res.set('Cache-Control','no-store').json({token,expiresIn:30*24*60*60});
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Customer sign-in verification failed:',error.message);
+    res.status(503).json({error:'Could not verify this sign-in link right now.'});
+  } finally {
+    client.release();
+  }
 });
-
 // Recover a customer's SEO entitlement from Stripe using the authenticated portal email.
 // This avoids depending on a previously delivered webhook while keeping customer scope strict.
 app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync', 10, 60 * 60 * 1000), async (req,res) => {
@@ -578,14 +658,28 @@ app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => 
     if (!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET) return res.status(503).json({error:'Google OAuth is not configured on this service.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const stateToken=crypto.randomBytes(32).toString('hex');
-    customerGoogleOAuthStates.set(stateToken,{customerId:tenant.id,expiresAt:Date.now()+10*60*1000});
+    await pool.query(
+      'INSERT INTO autorevenue_ai_customer_google_oauth_states (state_hash,customer_id,expires_at) VALUES ($1,$2,now()+make_interval(mins => 10))',
+      [sha256(stateToken),tenant.id]
+    );
     res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state:stateToken})});
   } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
 });
 app.get('/api/customer/seo/google/callback', async(req,res) => {
-  const stateToken=String(req.query.state||''), pending=customerGoogleOAuthStates.get(stateToken);
-  customerGoogleOAuthStates.delete(stateToken);
-  if(!pending||pending.expiresAt<Date.now()) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+  const stateToken=String(req.query.state||'');
+  if (!pool || !/^[a-f0-9]{64}$/i.test(stateToken)) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+  let pending;
+  try {
+    const consumed = await pool.query(
+      'DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING customer_id',
+      [sha256(stateToken)]
+    );
+    if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+    pending = {customerId:consumed.rows[0].customer_id};
+  } catch (error) {
+    console.error('Customer Google OAuth state lookup failed:',error.message);
+    return res.status(503).send('Customer Google connection is temporarily unavailable. Return to your customer portal and reconnect.');
+  }
   try {
     if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
     const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:customerGoogleOAuthRedirectUri()});
@@ -756,7 +850,8 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
     if (!response.ok || data.ok!==true || data.verified!==true) {
       return res.status(response.status||502).json({error:data.error||'BigCommerce publishing was not verified.',published:Boolean(data.published),verified:Boolean(data.verified)});
     }
-    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='published',rollback_token=$2,updated_at=now() WHERE id=$1",[req.body.proposalId,data.rollbackToken||null]);
+    const finalized = await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='published',rollback_token=$2,updated_at=now() WHERE id=$1 AND customer_id=$3 AND project_id=$4 AND product_id=$5 AND status='proposed' RETURNING id",[req.body.proposalId,data.rollbackToken||null,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if (!finalized.rowCount) return res.status(409).json({error:'The verified publish could not be matched to its pending customer proposal. Check the store before retrying.'});
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'published','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null,rollbackExpiresAt:data.rollbackExpiresAt||null})]);
     res.set('Cache-Control','no-store').json({ok:true,published:true,verified:true,product:data.product,proposalId:req.body.proposalId,rollbackExpiresAt:data.rollbackExpiresAt});
   } catch(error) {
@@ -789,7 +884,8 @@ app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, li
     });
     const data=await response.json().catch(()=>({}));
     if (!response.ok || data.ok!==true || data.verified!==true) return res.status(response.status||502).json({error:data.error||'Rollback was not verified.',rolledBack:Boolean(data.rolledBack),verified:Boolean(data.verified)});
-    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='rolled_back',rollback_token=NULL,updated_at=now() WHERE id=$1",[req.body.proposalId]);
+    const finalized = await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='rolled_back',rollback_token=NULL,updated_at=now() WHERE id=$1 AND customer_id=$2 AND project_id=$3 AND product_id=$4 AND status='published' RETURNING id",[req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if (!finalized.rowCount) return res.status(409).json({error:'The verified rollback could not be matched to its active customer proposal. Check the store before retrying.'});
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'rolled_back','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null})]);
     res.set('Cache-Control','no-store').json({ok:true,rolledBack:true,verified:true,product:data.product,proposalId:req.body.proposalId});
   } catch(error) {
