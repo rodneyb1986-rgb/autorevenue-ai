@@ -1372,10 +1372,13 @@ app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   } catch (error) { console.error('Customer billing portal error:',error.message); res.status(503).json({error:'Billing management is not available yet. Please contact support.'}); }
 });
 app.post('/api/customer/logout', customerSession, async (req,res) => {
-  const next = structuredClone(state);
-  next.customerSessions = (next.customerSessions || []).filter(x => x.tokenHash !== req.customerSessionHash);
-  await saveState(next);
-  res.json({ok:true});
+  try {
+    await pool.query('DELETE FROM autorevenue_ai_customer_sessions WHERE token_hash=$1', [req.customerSessionHash]);
+    res.json({ok:true});
+  } catch (error) {
+    console.error('Customer logout failed:', error.message);
+    res.status(503).json({error:'Could not end this session right now.'});
+  }
 });
 
 app.get('/api/health', (req, res) => res.json({
