@@ -226,21 +226,22 @@ async function initStorage() {
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
-    const customerAuthMigration = await pool.query("SELECT 1 FROM autorevenue_ai_schema_migrations WHERE version = '20261207_customer_auth'");
-    if (!customerAuthMigration.rowCount) {
-      const migrationClient = await pool.connect();
-      try {
-        await migrationClient.query('BEGIN');
+    const migrationClient = await pool.connect();
+    try {
+      await migrationClient.query('BEGIN');
+      await migrationClient.query("SELECT pg_advisory_xact_lock(hashtext('autorevenue_ai_customer_auth_20261207'))");
+      const customerAuthMigration = await migrationClient.query("SELECT 1 FROM autorevenue_ai_schema_migrations WHERE version = '20261207_customer_auth'");
+      if (!customerAuthMigration.rowCount) {
         const migrationSql = fs.readFileSync(path.join(__dirname, 'db', 'migrations', '20261207_customer_auth.sql'), 'utf8');
         await migrationClient.query(migrationSql);
         await migrationClient.query("INSERT INTO autorevenue_ai_schema_migrations (version) VALUES ('20261207_customer_auth') ON CONFLICT (version) DO NOTHING");
-        await migrationClient.query('COMMIT');
-      } catch (migrationError) {
-        await migrationClient.query('ROLLBACK');
-        throw migrationError;
-      } finally {
-        migrationClient.release();
       }
+      await migrationClient.query('COMMIT');
+    } catch (migrationError) {
+      await migrationClient.query('ROLLBACK');
+      throw migrationError;
+    } finally {
+      migrationClient.release();
     }
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
