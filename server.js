@@ -849,7 +849,8 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
     if (!response.ok || data.ok!==true || data.verified!==true) {
       return res.status(response.status||502).json({error:data.error||'BigCommerce publishing was not verified.',published:Boolean(data.published),verified:Boolean(data.verified)});
     }
-    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='published',rollback_token=$2,updated_at=now() WHERE id=$1",[req.body.proposalId,data.rollbackToken||null]);
+    const finalized = await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='published',rollback_token=$2,updated_at=now() WHERE id=$1 AND customer_id=$3 AND project_id=$4 AND product_id=$5 AND status='proposed' RETURNING id",[req.body.proposalId,data.rollbackToken||null,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if (!finalized.rowCount) return res.status(409).json({error:'The verified publish could not be matched to its pending customer proposal. Check the store before retrying.'});
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'published','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null,rollbackExpiresAt:data.rollbackExpiresAt||null})]);
     res.set('Cache-Control','no-store').json({ok:true,published:true,verified:true,product:data.product,proposalId:req.body.proposalId,rollbackExpiresAt:data.rollbackExpiresAt});
   } catch(error) {
@@ -882,7 +883,8 @@ app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, li
     });
     const data=await response.json().catch(()=>({}));
     if (!response.ok || data.ok!==true || data.verified!==true) return res.status(response.status||502).json({error:data.error||'Rollback was not verified.',rolledBack:Boolean(data.rolledBack),verified:Boolean(data.verified)});
-    await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='rolled_back',rollback_token=NULL,updated_at=now() WHERE id=$1",[req.body.proposalId]);
+    const finalized = await pool.query("UPDATE autorevenue_ai_hayspear_seo_proposals SET status='rolled_back',rollback_token=NULL,updated_at=now() WHERE id=$1 AND customer_id=$2 AND project_id=$3 AND product_id=$4 AND status='published' RETURNING id",[req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id)]);
+    if (!finalized.rowCount) return res.status(409).json({error:'The verified rollback could not be matched to its active customer proposal. Check the store before retrying.'});
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'rolled_back','verified',$6)",[crypto.randomUUID(),req.body.proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({verified:true,product:data.product||null})]);
     res.set('Cache-Control','no-store').json({ok:true,rolledBack:true,verified:true,product:data.product,proposalId:req.body.proposalId});
   } catch(error) {
