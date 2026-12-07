@@ -6,6 +6,7 @@ on:
       - main
       - autorevenue-ai-2.0-test
       - autorevenue-2.1-hardening
+      - seo-meta-description-length
   pull_request:
     branches:
       - main
