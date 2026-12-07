@@ -491,6 +491,36 @@ function customerGoogleOAuthRedirectUri(){
   const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
   return url.origin+'/api/customer/seo/google/callback';
 }
+
+async function customerProductSearchConsoleEvidence({customerId,website,productUrl}) {
+ const unavailable=reason=>({available:false,reason,queries:[],clicks:0,impressions:0,ctr:0,averagePosition:null});
+ try {
+  const saved=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[customerId]);
+  if(!saved.rowCount)return unavailable('Google Search Console is not connected to this customer account.');
+  const encrypted=typeof saved.rows[0].refresh_token_encrypted==='string'?JSON.parse(saved.rows[0].refresh_token_encrypted):saved.rows[0].refresh_token_encrypted;
+  const refreshToken=decryptRefreshToken(encrypted,process.env.APP_SESSION_SECRET);
+  const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+  const properties=await searchConsoleProperties({accessToken});
+  const project=new URL(website),projectHost=project.hostname.toLowerCase().replace(/^www\./,'');
+  const matching=properties.filter(item=>{try{const value=String(item.siteUrl||'');const host=value.startsWith('sc-domain:')?value.slice(10).toLowerCase().replace(/^www\./,''):new URL(value).hostname.toLowerCase().replace(/^www\./,'');return host===projectHost;}catch{return false;}});
+  const property=matching.find(item=>String(item.siteUrl||'').startsWith('sc-domain:'))||matching.find(item=>{try{return new URL(item.siteUrl).protocol===project.protocol;}catch{return false;}})||null;
+  if(!property)return unavailable('No accessible Search Console property matches '+projectHost+'.');
+  const target=new URL(productUrl,project);
+  if(target.hostname.toLowerCase().replace(/^www\./,'')!==projectHost)return unavailable('The product URL does not belong to the connected website property.');
+  const normalize=value=>{try{const u=new URL(value);u.search='';u.hash='';if(u.pathname.length>1)u.pathname=u.pathname.replace(/\/+$/,'');return u.origin.toLowerCase()+u.pathname;}catch{return '';}};
+  const targetUrl=normalize(target.href),endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
+  const endpoint='https://searchconsole.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property.siteUrl)+'/searchAnalytics/query';
+  const response=await fetch(endpoint,{method:'POST',headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},body:JSON.stringify({startDate,endDate,dimensions:['page','query'],rowLimit:1000,dataState:'final'}),signal:AbortSignal.timeout(20000)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)return unavailable('Search Console query report could not be retrieved (HTTP '+response.status+').');
+  const rows=(Array.isArray(data.rows)?data.rows:[]).filter(row=>normalize(row.keys?.[0]||'')===targetUrl);
+  if(!rows.length)return {...unavailable('No product-page query rows were returned for this URL in the selected 28-day window.'),siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown'};
+  const total=rows.reduce((acc,row)=>({clicks:acc.clicks+(Number(row.clicks)||0),impressions:acc.impressions+(Number(row.impressions)||0),weightedPosition:acc.weightedPosition+(Number(row.position)||0)*(Number(row.impressions)||0)}),{clicks:0,impressions:0,weightedPosition:0});
+  const queries=rows.map(row=>({query:String(row.keys?.[1]||''),clicks:Number(row.clicks)||0,impressions:Number(row.impressions)||0,ctr:Number(row.ctr)||0,position:Number(row.position)||0})).filter(row=>row.query).sort((a,b)=>b.impressions-a.impressions||b.clicks-a.clicks).slice(0,15);
+  return {available:true,siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown',clicks:total.clicks,impressions:total.impressions,ctr:total.impressions?total.clicks/total.impressions:0,averagePosition:total.impressions?total.weightedPosition/total.impressions:null,queries,note:'Exact product URL match only. Search Console data is limited to returned rows and may omit anonymized queries; average position is not a guaranteed rank.'};
+ } catch(error){return unavailable(String(error.message||'Search Console evidence is unavailable').slice(0,260));}
+}
+
 app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
@@ -637,7 +667,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id))return res.status(403).json({error:'SEO Growth or SEO Super Agent is required for product SEO proposals.'});
     if(!pool||!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI product recommendations require configured AI and persistent storage.'});
     const tenant=await customerSeoTenant(req.customerEmail);
-    const owned=await pool.query("SELECT id FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
+    const owned=await pool.query("SELECT id,website FROM autorevenue_ai_seo_projects WHERE customer_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','')) LIKE 'hayspear.com%' LIMIT 1",[tenant.id]);
     if(!owned.rowCount)return res.status(404).json({error:'The Hayspear.com project is not connected to this account.'});
     const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
     const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
@@ -646,9 +676,10 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     const productData=await productResponse.json().catch(()=>({}));
     if(!productResponse.ok||productData.ok!==true||!productData.product)return res.status(productResponse.status===404?404:502).json({error:productData.error||'Could not load the full product record for analysis.'});
     const product=productData.product;
+    const searchConsoleEvidence=product.customUrl?await customerProductSearchConsoleEvidence({customerId:tenant.id,website:owned.rows[0].website,productUrl:product.customUrl}):{available:false,reason:'The product record does not include a canonical product URL.',queries:[],clicks:0,impressions:0,ctr:0,averagePosition:null};
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
-    const system='You are AutoRevenue AI, an evidence-first ecommerce SEO specialist for Hayspear.com, a manufacturer of skid steer and loader attachments. Recommend only product-page SEO metadata supported by the supplied BigCommerce product record. Never invent fitment compatibility, dimensions, material, capacity, warranty, shipping, certifications, performance claims, or customer benefits. Do not keyword-stuff. Keep the title concise and the meta description useful and natural. Return valid JSON only with keys pageTitle, metaDescription, rationale, keywordFocus, evidenceUsed, ownerChecks. pageTitle must be at most 255 characters. metaDescription must be at most 320 characters. rationale is concise. keywordFocus is an array of 1-4 phrases, evidenceUsed and ownerChecks are arrays. If evidence is insufficient for a claim, omit that claim and call out missing information in ownerChecks.';
-    const user='Generate a reviewable SEO metadata recommendation for this product. Improve existing metadata where justified. Product record:\n'+JSON.stringify({name:product.name,sku:product.sku,brand:product.brand||'',description:product.description||'',categories:product.categories||[],price:product.price||null,weight:product.weight||null,customUrl:product.customUrl||'',isVisible:product.isVisible,pageTitle:product.pageTitle||'',metaDescription:product.metaDescription||''});
+    const system='You are AutoRevenue AI, an evidence-first ecommerce SEO specialist for Hayspear.com, a manufacturer of skid steer and loader attachments. Recommend only product-page SEO metadata supported by the supplied BigCommerce product record and, when available, exact-product-page Google Search Console query data. Never invent fitment compatibility, dimensions, material, capacity, warranty, shipping, certifications, performance claims, or customer benefits. Do not keyword-stuff. Use Search Console queries as observed search-language evidence, not proof of product compatibility. Prioritize query opportunities only when exact-page data supports them. If Search Console evidence is unavailable or has no exact page match, say so and do not present sitewide queries as product-specific. Keep the title concise and the meta description useful and natural. Return valid JSON only with keys pageTitle, metaDescription, rationale, keywordFocus, searchConsoleInsights, evidenceUsed, ownerChecks. pageTitle must be at most 255 characters. metaDescription must be at most 320 characters. rationale is concise. keywordFocus is an array of 1-4 phrases, searchConsoleInsights is an array of concise data-backed observations, evidenceUsed and ownerChecks are arrays. If evidence is insufficient for a claim, omit that claim and call out missing information in ownerChecks.';
+    const user='Generate a reviewable SEO metadata recommendation for this product. Improve existing metadata where justified. Product record:\n'+JSON.stringify({name:product.name,sku:product.sku,brand:product.brand||'',description:product.description||'',categories:product.categories||[],price:product.price||null,weight:product.weight||null,customUrl:product.customUrl||'',isVisible:product.isVisible,pageTitle:product.pageTitle||'',metaDescription:product.metaDescription||''})+'\nExact-product-page Google Search Console evidence (last 28 complete days, if available):\n'+JSON.stringify(searchConsoleEvidence);
     const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:user}],max_completion_tokens:1200});
     await recordAIUsage(completion,'Hayspear AI product SEO recommendation');
     if(completion.choices && completion.choices[0] && completion.choices[0].finish_reason==='length')throw new Error('AI recommendation was truncated. Retry once.');
@@ -661,7 +692,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     const data=await response.json().catch(()=>({}));
     if(!response.ok||data.ok!==true||!data.approvalToken)return res.status(response.status===401?502:response.status||502).json({error:data.error||'Could not prepare the signed product SEO proposal.'});
     const proposalId=crypto.randomUUID();
-    const rec={rationale:String(recommendation.rationale||'').slice(0,1200),keywordFocus:Array.isArray(recommendation.keywordFocus)?recommendation.keywordFocus.slice(0,4):[],evidenceUsed:Array.isArray(recommendation.evidenceUsed)?recommendation.evidenceUsed.slice(0,8):[],ownerChecks:Array.isArray(recommendation.ownerChecks)?recommendation.ownerChecks.slice(0,8):[]};
+    const rec={rationale:String(recommendation.rationale||'').slice(0,1200),keywordFocus:Array.isArray(recommendation.keywordFocus)?recommendation.keywordFocus.slice(0,4):[],searchConsoleInsights:Array.isArray(recommendation.searchConsoleInsights)?recommendation.searchConsoleInsights.slice(0,6):[],searchConsole:searchConsoleEvidence,evidenceUsed:Array.isArray(recommendation.evidenceUsed)?recommendation.evidenceUsed.slice(0,8):[],ownerChecks:Array.isArray(recommendation.ownerChecks)?recommendation.ownerChecks.slice(0,8):[]};
     const stored={before:data.proposal.before,proposed:data.proposal.proposed,recommendation:rec};
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_proposals (id,customer_id,project_id,product_id,product_name,proposal,status) VALUES ($1,$2,$3,$4,$5,$6,'proposed')",[proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),String(product.name||data.proposal.productName||'Product').slice(0,250),JSON.stringify(stored)]);
     await pool.query("INSERT INTO autorevenue_ai_hayspear_seo_events (id,proposal_id,customer_id,project_id,product_id,event_type,status,payload) VALUES ($1,$2,$3,$4,$5,'proposal_created','proposed',$6)",[crypto.randomUUID(),proposalId,tenant.id,owned.rows[0].id,Number(req.params.id),JSON.stringify({proposal:data.proposal,recommendation:rec})]);
