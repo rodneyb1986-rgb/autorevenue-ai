@@ -81,7 +81,7 @@ test('customer SEO audit enriches reports only with verified same-host Google ev
   assert.match(server, /const ordered=\[/);
   assert.match(server, /selectedReport=await searchConsoleReport/);
   assert.match(server, /propertiesAvailable:matchingProperties\.map/);
-  assert.match(server, /host===projectHost/);
+  assert.match(server, /normalizeHost\(host\)===normalizeHost\(projectUrl\.hostname\)/);
   assert.match(server, /PageSpeed Insights was not run/);
   assert.match(server, /integrations:\{/);
   assert.match(script, /Search Console clicks/);
