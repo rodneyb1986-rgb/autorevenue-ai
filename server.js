@@ -1771,6 +1771,8 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
   }
 });
 
+require('./lib/hayspear-admin').registerHayspearAdminRoutes(app, { requireAuth, aiDailyBudget, createBudgetedOpenAI, recordAIUsage, getState: () => state });
+
 app.get('*', (req, res) => {
   const file = path.join(PUBLIC, 'index.html');
   if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
