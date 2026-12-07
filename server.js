@@ -410,7 +410,7 @@ async function sendCustomerMagicLink(email, rawToken) {
   if (!response.ok) throw new Error('Email provider returned HTTP ' + response.status);
 }
 async function customerSession(req, res, next) {
-  const token = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(401).json({error:'Please sign in again.'});
   if (!pool) return res.status(503).json({error:'Customer sign-in requires persistent storage.'});
   const hash = sha256(token);
