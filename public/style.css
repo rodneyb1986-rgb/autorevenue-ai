@@ -422,3 +422,24 @@ html{scroll-padding-top:88px}
 .seo-gsc-queries>div strong{min-width:0;overflow-wrap:anywhere}
 .seo-gsc-queries>div span{flex:0 0 auto;color:#9eb3cc;text-align:right}
 @media(max-width:600px){.seo-gsc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-gsc-queries>div{display:grid}.seo-gsc-queries>div span{text-align:left}}
+
+
+/* Mobile layout hardening for SEO workspace and owner review */
+html,body{max-width:100%;overflow-x:hidden}
+.app,.main,.view,.view>.panel,.panel,.hayspear-catalog,.seo-ai-review{min-width:0;max-width:100%}
+.main{overflow-x:clip}
+.seo-ai-review,.seo-ai-review *{box-sizing:border-box;min-width:0}
+.seo-ai-review-grid article,.seo-ai-review-section{max-width:100%;overflow-wrap:anywhere;word-break:normal}
+.seo-ai-review p,.seo-ai-review li,.seo-ai-review h4{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.seo-ai-review .seo-gsc-queries>div{min-width:0;max-width:100%;flex-wrap:wrap}
+.seo-ai-review .seo-gsc-queries>div span{white-space:normal;overflow-wrap:anywhere}
+.hayspear-catalog .table-wrap{max-width:100%;min-width:0}
+@media(max-width:740px){
+ .main{padding-left:12px;padding-right:12px}
+ .view>.panel{padding:13px}
+ .seo-ai-review{width:100%;margin-left:0;margin-right:0;padding:12px}
+ .seo-ai-review-grid{grid-template-columns:minmax(0,1fr)}
+ .seo-ai-review-head{min-width:0}
+ .seo-ai-review-head>div{min-width:0;max-width:100%}
+ .seo-ai-review .seo-gsc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
