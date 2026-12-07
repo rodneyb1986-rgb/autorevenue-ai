@@ -512,7 +512,7 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
   const endpoint='https://searchconsole.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property.siteUrl)+'/searchAnalytics/query';
   const response=await fetch(endpoint,{method:'POST',headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},body:JSON.stringify({startDate,endDate,dimensions:['page','query'],rowLimit:1000,dataState:'final'}),signal:AbortSignal.timeout(20000)});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)return unavailable('Search Console query report could not be retrieved (HTTP '+response.status+').');
+  if(!response.ok){const googleMessage=String(data?.error?.message||data?.error?.status||data?.message||'Google did not provide an error explanation.').replace(/[\\r\\n]+/g,' ').slice(0,260);return unavailable('Search Console query report could not be retrieved (HTTP '+response.status+'): '+googleMessage);}
   const rows=(Array.isArray(data.rows)?data.rows:[]).filter(row=>normalize(row.keys?.[0]||'')===targetUrl);
   if(!rows.length)return {...unavailable('No product-page query rows were returned for this URL in the selected 28-day window.'),siteUrl:property.siteUrl,pageUrl:target.href,startDate,endDate,permissionLevel:property.permissionLevel||'unknown'};
   const total=rows.reduce((acc,row)=>({clicks:acc.clicks+(Number(row.clicks)||0),impressions:acc.impressions+(Number(row.impressions)||0),weightedPosition:acc.weightedPosition+(Number(row.position)||0)*(Number(row.impressions)||0)}),{clicks:0,impressions:0,weightedPosition:0});
