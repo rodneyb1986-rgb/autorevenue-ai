@@ -507,7 +507,7 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
   if(!property)return unavailable('No accessible Search Console property matches '+projectHost+'.');
   const target=new URL(productUrl,project);
   if(target.hostname.toLowerCase().replace(/^www\./,'')!==projectHost)return unavailable('The product URL does not belong to the connected website property.');
-  const normalize=value=>{try{const u=new URL(value);u.search='';u.hash='';if(u.pathname.length>1)u.pathname=u.pathname.replace(/\/+$/,'');return u.origin.toLowerCase()+u.pathname;}catch{return '';}};
+  const normalize=value=>{try{const u=new URL(value);u.search='';u.hash='';u.hostname=u.hostname.toLowerCase().replace(/^www\./,'');if(u.pathname.length>1)u.pathname=u.pathname.replace(/\/+$/,'');return u.origin.toLowerCase()+u.pathname;}catch{return '';}};
   const targetUrl=normalize(target.href),endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
   const endpoint='https://searchconsole.googleapis.com/webmasters/v3/sites/'+encodeURIComponent(property.siteUrl)+'/searchAnalytics/query';
   const response=await fetch(endpoint,{method:'POST',headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},body:JSON.stringify({startDate,endDate,dimensions:['page','query'],rowLimit:1000,dataState:'final'}),signal:AbortSignal.timeout(20000)});
