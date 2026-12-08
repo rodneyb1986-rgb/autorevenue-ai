@@ -26,7 +26,7 @@ const googleOAuthStates = new Map();
 let requestCount = 0;
 let storageReady = false;
 const DEFAULT_STATE = {
-  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], googleOAuth: null,
+  opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoAutoReviewRuns: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -122,7 +122,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'activity'];
+const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoAutoReviewRuns', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -1515,6 +1515,84 @@ async function runScheduledAgentCycle(trigger='interval') {
     return {ok:false,error:error.message};
   } finally { scheduledAgentCycleRunning=false; }
 }
+let scheduledSeoReviewRunning = false;
+async function runScheduledSeoReviewIfDue(trigger='interval') {
+ if(scheduledSeoReviewRunning||!pool||!storageReady)return {skipped:true,reason:'busy_or_storage_not_ready'};
+ const intervalDays=Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7)));
+ const previous=(state.seoAutoReviewRuns||[]).find(x=>x.status==='completed');
+ if(previous&&Date.now()-Date.parse(previous.completedAt||previous.startedAt||0)<intervalDays*86400000)return {skipped:true,reason:'review_interval_not_due'};
+ scheduledSeoReviewRunning=true;
+ const runId=crypto.randomUUID(),startedAt=new Date().toISOString(),target='https://autorevenueai.com/';
+ let audit=null,gsc=null,speed=null,completion=null;const dataGaps=[];
+ try{
+  audit=await crawlWebsite(target);
+  const siteUrl=String(process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'sc-domain:autorevenueai.com').trim();
+  const propertyHost=siteUrl.startsWith('sc-domain:')?siteUrl.slice(10).toLowerCase():(()=>{try{return new URL(siteUrl).hostname.toLowerCase()}catch{return ''}})();
+  if(propertyHost!=='autorevenueai.com'&&propertyHost!=='www.autorevenueai.com')throw new Error('Automatic SEO review is restricted to the autorevenueai.com Search Console property.');
+  const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
+  try{
+   let accessToken=null;
+   if(state.googleOAuth&&state.googleOAuth.refreshTokenEncrypted){
+    const refreshToken=decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted,process.env.APP_SESSION_SECRET);
+    accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+   }
+   gsc=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
+   gsc.keywordOpportunities=buildKeywordOpportunities(gsc);
+  }catch(error){
+   dataGaps.push('Google Search Console refresh failed: '+String(error.message||'unknown error').slice(0,220));
+   gsc=(state.seoSearchConsoleReports||[]).find(item=>{try{const p=String(item.siteUrl||'');return (p.startsWith('sc-domain:')?p.slice(10):new URL(p).hostname).toLowerCase().replace(/^www\./,'')==='autorevenueai.com'}catch{return false}})||null;
+  }
+  try{speed=await pageSpeedReport({url:target,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})}catch(error){dataGaps.push('PageSpeed refresh unavailable: '+String(error.message||'unknown error').slice(0,180))}
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw new Error('OpenAI is not configured for scheduled SEO planning.');
+  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote,
+   pages:(audit.pages||[]).slice(0,15).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
+   crawlFindings:(audit.issues||[]).slice(0,50),
+   searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:null,
+   pageSpeed:speed?{scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:null,dataGaps};
+  completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,temperature:0.2,response_format:{type:'json_object'},max_completion_tokens:3000,
+   messages:[{role:'system',content:'You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. Return JSON only.'},
+   {role:'user',content:'Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence: '+JSON.stringify(evidence)}]});
+  const plan=JSON.parse(String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim());
+  if(!Array.isArray(plan.actions))throw new Error('Scheduled SEO plan did not include an actions array.');
+  const next=structuredClone(state);next.seoAudits=[audit,...(next.seoAudits||[])].slice(0,20);
+  if(gsc&&gsc.fetchedAt)next.seoSearchConsoleReports=[gsc,...(next.seoSearchConsoleReports||[]).filter(x=>x.fetchedAt!==gsc.fetchedAt)].slice(0,30);
+  if(speed)next.seoPageSpeedReports=[speed,...(next.seoPageSpeedReports||[])].slice(0,30);
+  next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];const existing=new Set(next.agentTasks.map(t=>t.fingerprint).filter(Boolean));
+  const actions=plan.actions.slice(0,6).map(a=>({category:['technical','content','internal_links','performance','measurement','research'].includes(a.category)?a.category:'research',
+   title:String(a.title||'').slice(0,180),rationale:String(a.rationale||'').slice(0,1000),evidence:String(a.evidence||'').slice(0,1000),
+   affectedUrls:Array.isArray(a.affectedUrls)?a.affectedUrls.filter(u=>audit.pages.some(p=>p.url===u)).slice(0,8):[],
+   priority:['Critical','High','Medium','Low'].includes(a.priority)?a.priority:'Medium',confidence:['High','Medium','Low'].includes(a.confidence)?a.confidence:'Low',
+   effort:['S','M','L'].includes(a.effort)?a.effort:'M',steps:Array.isArray(a.steps)?a.steps.slice(0,4).map(x=>String(x).slice(0,400)):[],
+   validation:String(a.validation||'').slice(0,500),kpi:String(a.kpi||'').slice(0,180)})).filter(a=>a.title&&a.steps.length);
+  let createdTasks=0;
+  for(const a of actions){
+   const fingerprint=crypto.createHash('sha256').update(['scheduled_seo','autorevenueai.com',a.category,a.title,a.affectedUrls.join(',')].join('|')).digest('hex');
+   if(existing.has(fingerprint))continue;const now=new Date().toISOString();
+   next.agentTasks.unshift({id:crypto.randomUUID(),fingerprint,type:'seo_'+a.category,title:a.title,
+    detail:a.rationale+'\nEvidence: '+a.evidence+'\nAffected URLs: '+(a.affectedUrls.join(', ')||'Not established')+'\nSteps:\n- '+a.steps.join('\n- ')+'\nValidation: '+a.validation+'\nKPI: '+a.kpi+'\nEffort: '+a.effort+'. Owner approval required before implementation or publication.',
+    recordId:audit.id,action:null,priorityScore:({Critical:96,High:82,Medium:60,Low:35}[a.priority]||50)+(a.confidence==='High'?4:a.confidence==='Low'?-8:0),
+    priorityBand:a.priority,requiresApproval:true,confidence:a.confidence,effort:a.effort,status:'New',createdAt:now,updatedAt:now,firstSeenAt:now,lastSeenAt:now,occurrences:1,executionLog:[],result:null,seoBrief:a});
+   existing.add(fingerprint);createdTasks++;
+  }
+  next.agentTasks=next.agentTasks.slice(0,500);
+  const report={id:runId,kind:'scheduled_seo_review',status:'completed',target,trigger,startedAt,completedAt:new Date().toISOString(),
+   executiveSummary:String(plan.executiveSummary||'').slice(0,1200),dataGaps:[...dataGaps,...(Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,10).map(x=>String(x).slice(0,300)):[])],
+   actions,createdTasks,evidenceScope:{pagesSampled:audit.pagesCrawled,crawlDate:audit.startedAt,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)},
+   executionMode:'approval_required',websiteChangesPublished:0};
+  next.seoStrategyReports=[report,...(next.seoStrategyReports||[])].slice(0,20);
+  next.seoAutoReviewRuns=[report,...(next.seoAutoReviewRuns||[])].slice(0,20);
+  next.activity=[{message:'Scheduled SEO review completed for autorevenueai.com: '+audit.pagesCrawled+' pages crawled, '+actions.length+' actions prepared, '+createdTasks+' new approval tasks; no site changes published.',at:report.completedAt},...(next.activity||[])].slice(0,40);
+  await saveState(next);await recordAIUsage(completion,'Scheduled weekly SEO review');
+  console.log('Scheduled AutoRevenue AI SEO review completed:',JSON.stringify({runId,pages:audit.pagesCrawled,actions:actions.length,createdTasks,gscAvailable:Boolean(gsc)}));
+  return {ok:true,run:report};
+ }catch(error){
+  const failed={id:runId,kind:'scheduled_seo_review',status:'failed',target,trigger,startedAt,completedAt:new Date().toISOString(),error:String(error.message||'Scheduled SEO review failed').slice(0,400),websiteChangesPublished:0};
+  const next=structuredClone(state);next.seoAutoReviewRuns=[failed,...(next.seoAutoReviewRuns||[])].slice(0,20);
+  await saveState(next).catch(saveError=>console.error('Could not save scheduled SEO failure:',saveError.message));
+  console.error('Scheduled AutoRevenue AI SEO review failed:',failed.error);return {ok:false,error:failed.error};
+ }finally{scheduledSeoReviewRunning=false;}
+}
 let autoSeoMetadataCycleRunning = false;
 async function runAutoSeoMetadataIfDue(trigger='interval') {
   if (autoSeoMetadataCycleRunning || !pool || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
@@ -1538,12 +1616,13 @@ app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
   try { validateProductionConfig(process.env); configReady = Boolean(pool && storageReady && process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL); }
   catch (error) { reason = error.message; }
   const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
-  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:['https://autorevenueai.com/','https://autorevenueai.com/seo-services.html'], allowedFields:['titleTag','metaDescription'], lastRun:latest.rows[0]||null, reason });
+  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:['https://autorevenueai.com/','https://autorevenueai.com/seo-services.html'], allowedFields:['titleTag','metaDescription'], lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
 });
 function startAgentScheduler() {
   runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
   runAutoSeoMetadataIfDue('service_start').catch(error=>console.error('Automatic SEO metadata startup error:',error.message));
-  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runAutoSeoMetadataIfDue('15_minute_check').catch(error=>console.error('Automatic SEO metadata interval error:',error.message));},15*60*1000);
+  runScheduledSeoReviewIfDue('service_start').catch(error=>console.error('Scheduled SEO review startup error:',error.message));
+  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runAutoSeoMetadataIfDue('15_minute_check').catch(error=>console.error('Automatic SEO metadata interval error:',error.message));runScheduledSeoReviewIfDue('15_minute_check').catch(error=>console.error('Scheduled SEO review interval error:',error.message));},15*60*1000);
   if (typeof timer.unref==='function') timer.unref();
 }
 
