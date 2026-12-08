@@ -34,7 +34,9 @@ let requestCount = 0;
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 let storageReady = false;
 const AUTOMATION_DEPARTMENTS = Object.freeze({seo:'SEO Super Agent',content:'Content Creator',social:'Social Media Agent',leads:'Lead Generation',revenue:'Revenue Intelligence',email:'Email Marketing'});
-const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({"masterEnabled":true,"departments":{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0}});
+const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:'Keyword Research',searchConsole:'Google Search Console',competitors:'Competitor Intelligence',technical:'Technical SEO',onPage:'On-Page SEO',content:'SEO Content Creator',localLinks:'Local SEO & Backlinks',growth:'Growth Planner',monitoring:'Monitoring & Reporting'});
+const DEFAULT_SEO_AUTOMATION_SETTINGS = Object.freeze({audit:2,keywords:2,searchConsole:2,competitors:2,technical:2,onPage:2,content:2,localLinks:2,growth:2,monitoring:2});
+const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({"masterEnabled":true,"departments":{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0},"seoFunctions":DEFAULT_SEO_AUTOMATION_SETTINGS});
 const DEFAULT_STATE = {
   agentConversations: [], agentLearning: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', automation: structuredClone(DEFAULT_AUTOMATION_SETTINGS), strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
@@ -196,7 +198,7 @@ function cleanState(value) {
     niche: String(settings.niche || '').slice(0, 160),
     monthlyGoal: Number.isFinite(Number(settings.monthlyGoal)) ? Math.max(0, Math.min(Number(settings.monthlyGoal), 100000000)) : 500,
     autonomy: settings.autonomy === 'draft' ? 'draft' : 'approval',
-    automation: { masterEnabled: settings.automation?.masterEnabled !== false, departments: Object.fromEntries(Object.keys(AUTOMATION_DEPARTMENTS).map(key => { const n=Number(settings.automation?.departments?.[key] ?? DEFAULT_AUTOMATION_SETTINGS.departments[key]); return [key, Number.isInteger(n) ? Math.max(0,Math.min(4,n)) : DEFAULT_AUTOMATION_SETTINGS.departments[key]]; })) },
+    automation: { masterEnabled: settings.automation?.masterEnabled !== false, departments: Object.fromEntries(Object.keys(AUTOMATION_DEPARTMENTS).map(key => { const n=Number(settings.automation?.departments?.[key] ?? DEFAULT_AUTOMATION_SETTINGS.departments[key]); return [key, Number.isInteger(n) ? Math.max(0,Math.min(4,n)) : DEFAULT_AUTOMATION_SETTINGS.departments[key]]; })), seoFunctions: Object.fromEntries(Object.keys(SEO_AUTOMATION_FUNCTIONS).map(key => { const n=Number(settings.automation?.seoFunctions?.[key] ?? DEFAULT_SEO_AUTOMATION_SETTINGS[key]); return [key, Number.isInteger(n) ? Math.max(0,Math.min(4,n)) : DEFAULT_SEO_AUTOMATION_SETTINGS[key]]; })) },
     strategies: Array.isArray(settings.strategies) ? [...new Set(settings.strategies.filter(x => ALLOWED_STRATEGIES.includes(x)))].slice(0, ALLOWED_STRATEGIES.length) : [...DEFAULT_STATE.settings.strategies]
   };
   return out;
@@ -408,6 +410,20 @@ function requireDepartmentLevel(department, minimumLevel) {
       return res.status(403).json({error:name+' is '+(config.masterEnabled?'set to Level '+level:'paused by the master switch')+'. This action requires Level '+minimumLevel+' or higher.'});
     }
     req.automationDepartment=department;req.automationLevel=level;next();
+  };
+}
+function requireSeoFunctionLevel(fn, minimumLevel) {
+  return (req,res,next) => {
+    const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+    const parent=Number(config.departments?.seo??DEFAULT_AUTOMATION_SETTINGS.departments.seo);
+    const child=Number(config.seoFunctions?.[fn]??DEFAULT_SEO_AUTOMATION_SETTINGS[fn]??0);
+    const effective=Math.min(parent,child);
+    if(!config.masterEnabled||!Number.isInteger(parent)||!Number.isInteger(child)||effective<minimumLevel){
+      const name=SEO_AUTOMATION_FUNCTIONS[fn]||'SEO function';
+      const reason=!config.masterEnabled?'paused by the master switch':parent<minimumLevel?'SEO Super Agent ceiling is Level '+parent:'set to Level '+child+' (effective permission Level '+effective+')';
+      return res.status(403).json({error:name+' is '+reason+'. This action requires Level '+minimumLevel+' or higher.'});
+    }
+    req.automationDepartment='seo';req.automationFunction=fn;req.automationLevel=effective;next();
   };
 }
 function requireGenerationDepartment(req,res,next){
@@ -2191,7 +2207,7 @@ app.get('/api/seo/search-console/properties',requireAuth,limited('seo-search-con
     res.status(400).json({error:String(error.message||'Could not load Search Console properties').slice(0,400)});
   }
 });
-app.post('/api/seo/search-console',requireAuth,requireDepartmentLevel('seo',1), limited('seo-search-console',3,60*60*1000),async(req,res)=>{
+app.post('/api/seo/search-console',requireAuth,requireSeoFunctionLevel('searchConsole',1), limited('seo-search-console',3,60*60*1000),async(req,res)=>{
   const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
   if(!siteUrl)return res.status(400).json({error:'Enter a Search Console property URL or set GOOGLE_SEARCH_CONSOLE_SITE_URL in Render.'});
   const endDate=String(req.body?.endDate||new Date(Date.now()-3*86400000).toISOString().slice(0,10));
@@ -2210,7 +2226,7 @@ app.post('/api/seo/search-console',requireAuth,requireDepartmentLevel('seo',1), 
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Search Console request failed').slice(0,300)});}
 });
-app.post('/api/seo/keyword-research',requireAuth,requireDepartmentLevel('seo',1), limited('seo-keyword-research',8,60*60*1000),async(req,res)=>{
+app.post('/api/seo/keyword-research',requireAuth,requireSeoFunctionLevel('keywords',1), limited('seo-keyword-research',8,60*60*1000),async(req,res)=>{
   const website=String(req.body?.website||'').trim().slice(0,2048);
   const seedTerms=Array.isArray(req.body?.seedTerms)?req.body.seedTerms.map(x=>String(x).trim().slice(0,120)).filter(Boolean).slice(0,20):[];
   let host='';
@@ -2264,7 +2280,7 @@ app.post('/api/seo/keyword-research',requireAuth,requireDepartmentLevel('seo',1)
     res.status(502).json({error:'Keyword research provider failed. Check the test-service integration settings and retry.'});
   }
 });
-app.post('/api/seo/pagespeed',requireAuth,requireDepartmentLevel('seo',1), limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
+app.post('/api/seo/pagespeed',requireAuth,requireSeoFunctionLevel('technical',1), limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
   const url=String(req.body?.url||'').trim().slice(0,2048);
   if(!url)return res.status(400).json({error:'Enter a public website URL.'});
   try{
@@ -2274,7 +2290,7 @@ app.post('/api/seo/pagespeed',requireAuth,requireDepartmentLevel('seo',1), limit
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'PageSpeed request failed').slice(0,300)});}
 });
-app.post('/api/seo/competitors',requireAuth,requireDepartmentLevel('seo',1), limited('seo-competitor-audit',2,60*60*1000),async(req,res)=>{
+app.post('/api/seo/competitors',requireAuth,requireSeoFunctionLevel('competitors',1), limited('seo-competitor-audit',2,60*60*1000),async(req,res)=>{
   const target=String(req.body?.target||'').trim().slice(0,2048);
   const competitors=Array.isArray(req.body?.competitors)?req.body.competitors.slice(0,3).map(x=>String(x||'').trim().slice(0,2048)).filter(Boolean):[];
   if(!target||!competitors.length)return res.status(400).json({error:'Enter your website and at least one competitor URL.'});
@@ -2312,7 +2328,7 @@ app.post('/api/seo/competitors',requireAuth,requireDepartmentLevel('seo',1), lim
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Competitor comparison failed').slice(0,300)});}
 });
-app.post('/api/seo/competitors/:id/create-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/competitors/:id/create-tasks',requireAuth,requireSeoFunctionLevel('growth',2), limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
   const report=(state.seoCompetitorReports||[]).find(x=>x.id===req.params.id);
   if(!report)return res.status(404).json({error:'Competitor comparison report not found. Run a new comparison first.'});
   const gaps=Array.isArray(report.contentTopicGaps)?report.contentTopicGaps.slice(0,20):[];
@@ -2342,7 +2358,7 @@ app.post('/api/seo/competitors/:id/create-tasks',requireAuth,requireDepartmentLe
   next.activity.unshift({message:'Created '+created+' approval-required content research tasks from competitor topic gaps for '+String(report.yourSite?.target||'the target site'),at:now});
   await saveState(next);res.json({ok:true,created,candidates:gaps.length,total:next.agentTasks.length});
 });
-app.post('/api/seo/audits/:id/create-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/audits/:id/create-tasks',requireAuth,requireSeoFunctionLevel('growth',2), limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.params.id);
   if(!audit)return res.status(404).json({error:'SEO audit not found.'});
   const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
@@ -2361,7 +2377,7 @@ app.post('/api/seo/audits/:id/create-tasks',requireAuth,requireDepartmentLevel('
   await saveState(next);res.json({ok:true,created,total:next.agentTasks.length});
 });
 
-app.post('/api/seo/agent/create-data-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-data-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/agent/create-data-tasks',requireAuth,requireSeoFunctionLevel('growth',2), limited('seo-data-tasks',5,60*60*1000),async(req,res)=>{
   const gsc=(state.seoSearchConsoleReports||[])[0]||null;
   const speed=(state.seoPageSpeedReports||[])[0]||null;
   if(!gsc&&!speed)return res.status(400).json({error:'Fetch a Search Console report or run a PageSpeed test first.'});
@@ -2395,7 +2411,7 @@ app.post('/api/seo/agent/create-data-tasks',requireAuth,requireDepartmentLevel('
   await saveState(next);res.json({ok:true,created,candidates:candidates.length,total:next.agentTasks.length});
 });
 
-app.post('/api/seo/agent/build-audit-report',requireAuth,requireDepartmentLevel('seo',2), limited('seo-strategy-report',4,60*60*1000),async(req,res)=>{
+app.post('/api/seo/agent/build-audit-report',requireAuth,requireSeoFunctionLevel('growth',2), limited('seo-strategy-report',4,60*60*1000),async(req,res)=>{
   const target=String(req.body?.target||'').trim().slice(0,2048);
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)|| (state.seoAudits||[]).find(x=>x.target===target);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first.'});
@@ -2415,7 +2431,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,requireDepartmentLevel(
   const next=structuredClone(state);next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];next.seoStrategyReports.unshift(report);next.seoStrategyReports=next.seoStrategyReports.slice(0,20);next.activity.unshift({message:'Built evidence-based six-part SEO strategy report for '+audit.target,at:report.createdAt});await saveState(next);res.json({ok:true,report});
 });
 
-app.post('/api/seo/agent/build-growth-plan',requireAuth,requireDepartmentLevel('seo',2), limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
+app.post('/api/seo/agent/build-growth-plan',requireAuth,requireSeoFunctionLevel('growth',2), limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
   const requestStartedAt=Date.now();
   const requestTrace=crypto.randomUUID();
   let requestStage='initializing';
@@ -2556,7 +2572,7 @@ app.get('/api/seo/growth-plan',requireAuth,(req,res)=>{
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
-app.post('/api/seo/audit',requireAuth,requireDepartmentLevel('seo',1), limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
+app.post('/api/seo/audit',requireAuth,requireSeoFunctionLevel('audit',1), limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
   const target=String(req.body?.url||'').trim().slice(0,2048);
   if(!target)return res.status(400).json({error:'Enter a website URL to audit.'});
   try{
