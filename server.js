@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
+const { TARGETS: SEO_AUTO_PUBLISH_TARGETS, runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
@@ -1616,7 +1616,7 @@ app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
   try { validateProductionConfig(process.env); configReady = Boolean(pool && storageReady && process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL); }
   catch (error) { reason = error.message; }
   const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
-  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:['https://autorevenueai.com/','https://autorevenueai.com/seo-services.html'], allowedFields:['titleTag','metaDescription'], lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
+  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:SEO_AUTO_PUBLISH_TARGETS.map(target=>target.url), allowedFields:['titleTag','metaDescription','contentHeading','contentIntro','faqs'], publishingIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_PUBLISH_INTERVAL_DAYS||7))), lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
 });
 function startAgentScheduler() {
   runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
