@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate } = require('../lib/seo-auto-publisher');
+const { patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate, hasAllTargetsInResult, TARGETS } = require('../lib/seo-auto-publisher');
 const html = '<html><head><title>Old title</title><meta name="description" content="Old description"><link rel="canonical" href="https://autorevenueai.com/"></head><body><h1>Keep body</h1></body></html>';
 const valid = { SEO_AUTO_PUBLISH_METADATA:'true', SEO_GITHUB_REPOSITORY:'rodneyb1986-rgb/autorevenue-ai', SEO_GITHUB_BRANCH:'main', RENDER_GIT_BRANCH:'main', RENDER_SERVICE_NAME:'autorevenue-ai', SEO_GITHUB_TOKEN:'test-token' };
 
@@ -44,4 +44,12 @@ test('publishes bounded, escaped FAQ content only inside the explicit content ma
 test('AI page-update parser accepts only the exact page schema',()=>{
  assert.deepEqual(parseAiPageUpdate(JSON.stringify(pageUpdate)),pageUpdate);
  assert.throws(()=>parseAiPageUpdate(JSON.stringify({...pageUpdate,extra:'not allowed'})));
+});
+
+test('weekly cooldown is bypassed until every currently configured page has been processed',()=>{
+ const oldTargets=TARGETS.slice(0,2).map(x=>({path:x.path,changed:true}));
+ assert.equal(hasAllTargetsInResult(oldTargets,TARGETS),TARGETS.length===2);
+ assert.equal(hasAllTargetsInResult(oldTargets,[...TARGETS,{path:'public/new.html'}]),false);
+ assert.equal(hasAllTargetsInResult([...oldTargets,...TARGETS.slice(2).map(x=>({path:x.path}))],TARGETS),true);
+ assert.equal(hasAllTargetsInResult('not-json',TARGETS),false);
 });
