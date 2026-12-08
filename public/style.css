@@ -446,3 +446,17 @@ html,body{max-width:100%;overflow-x:hidden}
 
 /* SEO Super Agent specialist workbench */
 .seo-specialist-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-top:16px}.seo-specialist-grid>section{border:1px solid var(--line,#dbe2ea);border-radius:12px;padding:14px;background:var(--panel,#fff)}.seo-specialist-grid h4{margin:0 0 8px}.seo-permission-list{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.seo-permission-chip{display:inline-block;padding:6px 9px;border:1px solid var(--line,#dbe2ea);border-radius:999px;font-size:12px}.seo-content-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:480px;overflow:auto;background:var(--surface,#f5f7fa);padding:12px;border-radius:8px;font:inherit;font-size:13px}
+
+/* Unified specialist Agent Studio */
+.agent-studio-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:16px 0}
+.agent-studio-grid>section{min-width:0;border:1px solid var(--line,#dbe2ea);border-radius:12px;padding:14px;background:var(--panel,#fff)}
+.agent-studio-grid h3{margin:0 0 7px}
+.agent-studio-grid .btn{margin:8px 0}
+.agent-result{min-width:0;overflow-wrap:anywhere}
+.agent-run-card{margin-top:10px;padding:12px;border:1px solid var(--line,#dbe2ea);border-radius:9px;background:var(--surface,#f5f7fa)}
+.agent-run-meta{font-size:11px;color:var(--muted,#718096);margin-bottom:6px}
+.agent-run-deliverable{margin:10px 0;padding:10px;border:1px solid var(--line,#dbe2ea);border-radius:8px}
+.agent-run-deliverable small{display:block;color:var(--muted,#718096);margin:3px 0}
+.agent-run-deliverable pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font:inherit;font-size:12px;margin:8px 0}
+.agent-run-card ul{padding-left:20px}
+.agent-run-card li{margin:7px 0}
