@@ -85,7 +85,7 @@ async function loadSeoProjects(){const box=$('seo-projects');try{await api('/api
       '<div class="seo-ai-review-grid"><article><h4>Keyword focus</h4>'+list(rec.keywordFocus,'No keyword focus supplied.')+'</article><article><h4>Evidence used</h4>'+list(rec.evidenceUsed,'Product record only; verify claims against the source listing.')+'</article></div>'+
       '<div class="seo-ai-review-section"><h4>Owner checks before approval</h4>'+list(rec.ownerChecks,'Verify every product specification and fitment claim.')+'</div>'+
       '<p class="seo-ai-review-note">'+esc(proposal.publishingNote||'Preview only. Nothing has been changed.')+'</p>'+
-      (proposal.publishingEnabled?'<div class="seo-ai-review-actions"><button type="button" class="btn primary" data-approve-seo-publish>Approve and publish these exact fields</button><span class="muted">Publishing is limited to the verified sandbox.</span></div>':'<div class="seo-ai-review-locked">Preview saved · Publishing is locked. No website or product changes have been made.</div>');
+      (proposal.publishingEnabled?'<div class="seo-ai-review-actions"><button type="button" class="btn primary" data-approve-seo-publish>Approve and publish these exact fields</button><span class="muted">Publishing is limited to the verified sandbox.</span></div>':'<div class="seo-ai-review-locked">STAGING PREVIEW ONLY · Publishing is disabled. No Hayspear product fields have been changed.</div>');
     const oldReview=panel.querySelector('.seo-ai-review');if(oldReview)oldReview.remove();
     panel.appendChild(review);
     review.querySelector('[data-close-seo-review]').addEventListener('click',()=>review.remove());
