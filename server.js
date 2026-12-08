@@ -2157,6 +2157,68 @@ app.get('/api/agent/tasks',requireAuth,(req,res)=>{
   res.json({ok:true,tasks,counts:{total:tasks.length,new:tasks.filter(x=>x.status==='New').length,inProgress:tasks.filter(x=>x.status==='In progress').length,blocked:tasks.filter(x=>x.status==='Blocked').length,completed:tasks.filter(x=>x.status==='Completed').length,dismissed:tasks.filter(x=>x.status==='Dismissed').length}});
 });
 
+app.get('/api/seo/automation/status',requireAuth,(req,res)=>{
+  const automation=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+  const functions=Object.fromEntries(SEO_FUNCTION_KEYS.map(key=>[key,{name:SEO_AUTOMATION_FUNCTIONS[key],selectedLevel:Number(automation.seoFunctions?.[key]??DEFAULT_SEO_AUTOMATION_SETTINGS[key]),...seoPermission(automation,key,1)}]));
+  res.set('Cache-Control','no-store').json({ok:true,masterEnabled:automation.masterEnabled!==false,parentLevel:Number(automation.departments?.seo??2),ceilingRule:'Effective permission is the lower of the main SEO Super Agent level and the individual function level.',functions});
+});
+app.post('/api/seo/on-page/audit',requireAuth,requireSeoFunctionLevel('onPage',1),limited('seo-on-page-audit',8,60*60*1000),async(req,res)=>{
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)||null;
+  if(!audit)return res.status(400).json({error:'Run a technical SEO audit first and select its saved report.'});
+  try{
+    const report=buildOnPageReport(audit);report.id=crypto.randomUUID();
+    const next=structuredClone(state);next.seoOnPageReports=Array.isArray(next.seoOnPageReports)?next.seoOnPageReports:[];
+    next.seoOnPageReports.unshift(report);next.seoOnPageReports=next.seoOnPageReports.slice(0,30);
+    next.activity.unshift({message:'Built on-page SEO review for '+audit.target+' across '+report.summary.pagesReviewed+' sampled pages',at:report.createdAt});
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){res.status(400).json({error:String(error.message||'On-page SEO review failed').slice(0,300)});}
+});
+app.post('/api/seo/local/audit',requireAuth,requireSeoFunctionLevel('localLinks',1),limited('seo-local-audit',5,60*60*1000),async(req,res)=>{
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)||null;
+  if(!audit)return res.status(400).json({error:'Run a technical SEO audit first and select its saved report.'});
+  const business={name:req.body?.businessName,address:req.body?.address,phone:req.body?.phone,serviceAreas:req.body?.serviceAreas};
+  try{
+    const report=buildLocalSeoReport({audit,business});report.id=crypto.randomUUID();
+    const next=structuredClone(state);next.seoLocalReports=Array.isArray(next.seoLocalReports)?next.seoLocalReports:[];
+    next.seoLocalReports.unshift(report);next.seoLocalReports=next.seoLocalReports.slice(0,30);
+    next.activity.unshift({message:'Built local SEO and backlink evidence review for '+audit.target,at:report.createdAt});
+    await saveState(next);res.json({ok:true,report});
+  }catch(error){res.status(400).json({error:String(error.message||'Local SEO review failed').slice(0,300)});}
+});
+app.post('/api/seo/content/draft',requireAuth,requireSeoFunctionLevel('content',2),limited('seo-content-draft',5,60*60*1000),aiDailyBudget,async(req,res)=>{
+  const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)||null;
+  if(!audit)return res.status(400).json({error:'Run a technical SEO audit first so content is based on real site evidence.'});
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI content drafting is not configured on the test service.'});
+  const topic=String(req.body?.topic||'').trim().slice(0,180);
+  const targetUrl=String(req.body?.targetUrl||'').trim().slice(0,2048);
+  if(!topic)return res.status(400).json({error:'Enter the topic or page purpose for the content draft.'});
+  let targetPage=null;
+  if(targetUrl){
+    try{const parsed=new URL(targetUrl),site=new URL(audit.target);if(parsed.origin!==site.origin)return res.status(400).json({error:'Choose a page URL from the audited website only.'});targetPage=(audit.pages||[]).find(p=>p.url===parsed.href)||null;if(!targetPage)return res.status(400).json({error:'The selected page was not in the saved crawl. Use a crawled URL or rerun the audit.'});}
+    catch(error){if(error.statusCode)return res.status(error.statusCode).json({error:error.message});return res.status(400).json({error:'Enter a valid page URL from the audited website.'});}
+  }
+  try{
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+    const evidence={website:audit.target,crawlDate:audit.startedAt,pagesCrawled:audit.pagesCrawled,coverage:audit.coverageNote,targetPage:targetPage?{url:targetPage.url,title:targetPage.title,h1:targetPage.h1,description:targetPage.description,wordCount:targetPage.wordCount,issues:targetPage.issues}:null,relatedPages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,title:p.title,h1:p.h1}))};
+    const system='You are an evidence-first SEO content strategist. Use only supplied evidence and the user topic. Never invent company facts, product specifications, locations, certifications, prices, fitment, performance claims, customer reviews, search volume, rankings or backlinks. Mark factual gaps for owner verification. Avoid keyword stuffing, doorway pages and generic filler. Return valid JSON only.';
+    const prompt='Prepare an original, useful, owner-reviewable content draft for this topic: '+topic+'. Requested page: '+(targetPage?.url||'New page; target URL not yet established')+'. Supplied site evidence: '+JSON.stringify(evidence)+'. Return JSON with titleTag (max 65 characters), metaDescription (max 160 characters), h1, searchIntentHypothesis, outline (5-8 headings), draft (use clear headings and useful body copy, max 5000 characters), internalLinkSuggestions (only URLs from supplied crawl evidence), factChecks (claims the owner must verify), evidenceNotes and validationKpis. If the evidence does not establish facts, use neutral placeholders or mark the gap; do not fill it by guessing. This is a draft only and must not be published.';
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:2500});
+    if(completion.choices?.[0]?.finish_reason==='length')throw new Error('The content draft was truncated. Retry with a narrower topic.');
+    const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,'');
+    const draft=JSON.parse(raw);
+    for(const key of ['titleTag','metaDescription','h1','draft'])if(typeof draft[key]!=='string'||!draft[key].trim())throw new Error('The content engine returned an incomplete draft.');
+    draft.titleTag=draft.titleTag.slice(0,65);draft.metaDescription=draft.metaDescription.slice(0,160);draft.h1=draft.h1.slice(0,180);draft.draft=draft.draft.slice(0,5000);
+    draft.outline=Array.isArray(draft.outline)?draft.outline.slice(0,8).map(x=>String(x).slice(0,180)):[];
+    draft.internalLinkSuggestions=Array.isArray(draft.internalLinkSuggestions)?draft.internalLinkSuggestions.filter(x=>(audit.pages||[]).some(p=>p.url===x.url)).slice(0,12):[];
+    draft.factChecks=Array.isArray(draft.factChecks)?draft.factChecks.slice(0,12).map(x=>String(x).slice(0,400)):[];
+    const saved={id:crypto.randomUUID(),createdAt:new Date().toISOString(),target:audit.target,auditId:audit.id,targetUrl:targetPage?.url||null,topic,status:'draft_pending_review',published:false,websiteWritesPerformed:false,...draft};
+    const next=structuredClone(state);next.seoContentDrafts=Array.isArray(next.seoContentDrafts)?next.seoContentDrafts:[];
+    next.seoContentDrafts.unshift(saved);next.seoContentDrafts=next.seoContentDrafts.slice(0,30);
+    next.activity.unshift({message:'Prepared owner-review SEO content draft for '+topic+' · not published',at:saved.createdAt});
+    await saveState(next);await recordAIUsage(completion,'SEO content draft');
+    res.json({ok:true,draft:saved,publication:{enabled:false,reason:'Publishing is a separate permission and approval workflow.'}});
+  }catch(error){console.error('SEO content drafting failed:',error.message);res.status(502).json({error:'SEO content draft could not be completed: '+String(error.message||'Unknown error').slice(0,180)});}
+});
 app.get('/api/seo/reports',requireAuth,(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
 app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
   let legacyKeyConfigured=false;
