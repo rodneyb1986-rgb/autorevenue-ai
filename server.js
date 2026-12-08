@@ -2220,7 +2220,7 @@ app.post('/api/seo/content/draft',requireAuth,requireSeoFunctionLevel('content',
     res.json({ok:true,draft:saved,publication:{enabled:false,reason:'Publishing is a separate permission and approval workflow.'}});
   }catch(error){console.error('SEO content drafting failed:',error.message);res.status(502).json({error:'SEO content draft could not be completed: '+String(error.message||'Unknown error').slice(0,180)});}
 });
-app.get('/api/seo/reports',requireAuth,requireSeoFunctionLevel('monitoring',1),(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
+app.get('/api/seo/reports',requireAuth,requireSeoFunctionLevel('monitoring',1),(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10),onPage:(state.seoOnPageReports||[]).slice(0,10),local:(state.seoLocalReports||[]).slice(0,10),contentDrafts:(state.seoContentDrafts||[]).slice(0,10)}));
 app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
   let legacyKeyConfigured=false;
   try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);legacyKeyConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
