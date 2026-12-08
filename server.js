@@ -1597,7 +1597,7 @@ let autoSeoMetadataCycleRunning = false;
 async function runAutoSeoMetadataIfDue(trigger='interval') {
   if (autoSeoMetadataCycleRunning || !pool || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
   try { validateProductionConfig(process.env); }
-  catch (error) { return { skipped:true, reason:error.message }; }
+  catch (error) { console.warn('Automatic SEO publishing skipped:', error.message); return { skipped:true, reason:error.message }; }
   autoSeoMetadataCycleRunning = true;
   try {
     if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) throw new Error('OpenAI is not configured for SEO metadata generation.');
