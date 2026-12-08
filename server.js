@@ -402,7 +402,7 @@ app.get('/api/customer/account', customerSession, (req,res) => {
   const subscriptions = (state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === email).map(x => ({
     productName:x.productName || 'Subscription',status:x.status || 'unknown',currentPeriodEnd:x.currentPeriodEnd || null,cancelAtPeriodEnd:Boolean(x.cancelAtPeriodEnd)
   }));
-  res.json({email,orders,subscriptions});
+  res.json({email,orders,subscriptions,seoAccess:isProductionPilotEmail(email)});
 });
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
