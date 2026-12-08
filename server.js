@@ -404,6 +404,32 @@ app.get('/api/customer/account', customerSession, (req,res) => {
   }));
   res.json({email,orders,subscriptions,seoAccess:isProductionPilotEmail(email)});
 });
+app.get('/api/customer/seo/dashboard', customerSession, (req,res) => {
+  if (!isProductionPilotEmail(req.customerEmail)) return res.status(403).json({error:'SEO access is not enabled for this account.'});
+  const host = 'hayspear.com';
+  const matchesHost = value => { try { return new URL(value).hostname.replace(/^www\\./,'') === host; } catch { return String(value || '').toLowerCase().includes(host); } };
+  res.json({ok:true,site:'https://hayspear.com',
+    audits:(state.seoAudits || []).filter(x => matchesHost(x.target)).slice(0,10),
+    searchConsole:(state.seoSearchConsoleReports || []).filter(x => matchesHost(x.siteUrl)).slice(0,5),
+    pageSpeed:(state.seoPageSpeedReports || []).filter(x => matchesHost(x.url)).slice(0,5)});
+});
+app.post('/api/customer/seo/audit', customerSession, limited('customer-seo-audit',2,60*60*1000), async (req,res) => {
+  if (!isProductionPilotEmail(req.customerEmail)) return res.status(403).json({error:'SEO access is not enabled for this account.'});
+  try {
+    const audit = await crawlWebsite('https://hayspear.com');
+    const next = structuredClone(state);
+    next.seoAudits = Array.isArray(next.seoAudits) ? next.seoAudits : [];
+    next.seoAudits.unshift(audit); next.seoAudits = next.seoAudits.slice(0,20);
+    next.activity = Array.isArray(next.activity) ? next.activity : [];
+    next.activity.unshift({message:'Hayspear customer portal completed a read-only technical SEO audit · '+audit.pagesCrawled+' pages crawled · '+audit.issues.length+' findings',at:audit.startedAt});
+    await saveState(next);
+    console.info('[customer-seo] audit_completed', JSON.stringify({emailFingerprint:sha256(req.customerEmail).slice(0,12),pagesCrawled:audit.pagesCrawled,issueCount:audit.issues.length}));
+    res.json({ok:true,audit});
+  } catch(error) {
+    console.error('[customer-seo] audit_failed', String(error.message || 'SEO audit failed').slice(0,200));
+    res.status(400).json({error:String(error.message || 'SEO audit failed').slice(0,250)});
+  }
+});
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
     const stripe = getStripeClient();
