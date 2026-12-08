@@ -729,7 +729,7 @@ app.get('/api/customer/seo/hayspear/connection', customerSession, limited('custo
     const response = await fetch(base + '/api/bigcommerce/connection-test', {
       method:'GET',
       headers:{'x-admin-key':key,'accept':'application/json'},
-      signal:AbortSignal.timeout(20000)
+      signal:AbortSignal.timeout(60000)
     });
     const data = await response.json().catch(()=>({}));
     res.set('Cache-Control','no-store');
@@ -757,7 +757,7 @@ app.get('/api/customer/seo/hayspear/products', customerSession, limited('custome
     const key = String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
     if (!base || !key) return res.status(503).json({error:'Hayspear catalog service is not configured.'});
     const response = await fetch(base+'/api/bigcommerce/products?page='+page+'&limit=50',{
-      headers:{'x-admin-key':key,'accept':'application/json'},signal:AbortSignal.timeout(25000)
+      headers:{'x-admin-key':key,'accept':'application/json'},signal:AbortSignal.timeout(60000)
     });
     const data = await response.json().catch(()=>({}));
     if (!response.ok || data.ok!==true) return res.status(502).json({error:data.error||'Could not retrieve Hayspear product inventory.'});
@@ -792,7 +792,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     const base=validateHayspearManagerUrl(process.env.HAYSPEAR_SEO_MANAGER_URL||'');
     const key=String(process.env.HAYSPEAR_SEO_MANAGER_ADMIN_KEY||'');
     if(!key)return res.status(503).json({error:'Hayspear SEO Manager connection is not configured.'});
-    const productResponse=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id),{headers:{'x-admin-key':key,'accept':'application/json'},signal:AbortSignal.timeout(20000)});
+    const productResponse=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id),{headers:{'x-admin-key':key,'accept':'application/json'},signal:AbortSignal.timeout(60000)});
     const productData=await productResponse.json().catch(()=>({}));
     if(!productResponse.ok||productData.ok!==true||!productData.product)return res.status(productResponse.status===404?404:502).json({error:productData.error||'Could not load the full product record for analysis.'});
     const product=productData.product;
@@ -808,7 +808,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     const pageTitle=String(recommendation.pageTitle||'').replace(/\s+/g,' ').trim();
     const metaDescription=String(recommendation.metaDescription||'').replace(/\s+/g,' ').trim();
     if(!pageTitle||pageTitle.length>255||/[<>]/.test(pageTitle)||!metaDescription||metaDescription.length>320||/[<>]/.test(metaDescription))throw new Error('AI returned invalid SEO metadata. No proposal was saved.');
-    const response=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id)+'/seo-proposals',{method:'POST',headers:{'x-admin-key':key,'accept':'application/json','content-type':'application/json'},body:JSON.stringify({pageTitle,metaDescription}),signal:AbortSignal.timeout(25000)});
+    const response=await fetch(base+'/api/bigcommerce/products/'+encodeURIComponent(req.params.id)+'/seo-proposals',{method:'POST',headers:{'x-admin-key':key,'accept':'application/json','content-type':'application/json'},body:JSON.stringify({pageTitle,metaDescription}),signal:AbortSignal.timeout(60000)});
     const data=await response.json().catch(()=>({}));
     if(!response.ok||data.ok!==true||!data.approvalToken)return res.status(response.status===401?502:response.status||502).json({error:data.error||'Could not prepare the signed product SEO proposal.'});
     const proposalId=crypto.randomUUID();
