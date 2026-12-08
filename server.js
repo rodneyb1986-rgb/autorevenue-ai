@@ -402,15 +402,20 @@ async function requireAuth(req, res, next) {
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
 
+function requireMasterAutomation(req,res,next) {
+  const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+  if(config.masterEnabled===false) return res.status(403).json({error:'Automation is paused by the master automation switch.'});
+  next();
+}
 function requireDepartmentLevel(department, minimumLevel) {
   return (req,res,next) => {
     const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
-    const level=Number(config.departments?.[department]??0);
-    if(!config.masterEnabled||!Number.isInteger(level)||level<minimumLevel){
+    const permission=departmentPermission(config,department,minimumLevel);
+    if(!permission.allowed){
       const name=AUTOMATION_DEPARTMENTS[department]||department;
-      return res.status(403).json({error:name+' is '+(config.masterEnabled?'set to Level '+level:'paused by the master switch')+'. This action requires Level '+minimumLevel+' or higher.'});
+      return res.status(403).json({error:name+' is '+(permission.reason==='master_paused'?'paused by the master switch':'set to Level '+permission.level)+'. This action requires Level '+minimumLevel+' or higher.'});
     }
-    req.automationDepartment=department;req.automationLevel=level;next();
+    req.automationDepartment=department;req.automationLevel=permission.level;next();
   };
 }
 function requireSeoFunctionLevel(fn, minimumLevel) {
@@ -2742,7 +2747,7 @@ app.post('/api/agent/tasks/:id/execute',requireAuth,requireDepartmentLevel('reve
     res.json({ok:true,task:next.agentTasks.find(x=>x.id===req.params.id)});
   }catch(error){console.error('Approved task analysis failed:',error.message);res.status(500).json({error:'Approved analysis could not be completed.'});}
 });
-app.post('/api/agent/tasks/:id/staging-proposal',requireAuth,limited('seo-staging-proposal',10,60*60*1000),async(req,res)=>{
+app.post('/api/agent/tasks/:id/staging-proposal',requireAuth,requireSeoFunctionLevel('onPage',1),limited('seo-staging-proposal',10,60*60*1000),async(req,res)=>{
   const next=structuredClone(state),task=(next.agentTasks||[]).find(x=>x.id===req.params.id);
   if(!task)return res.status(404).json({error:'Agent task not found.'});
   if(!String(task.type||'').startsWith('seo_'))return res.status(400).json({error:'Staging proposals are only supported for SEO tasks.'});
@@ -2792,7 +2797,7 @@ app.get('/api/automation/status', requireAuth, async (req,res) => {
   const scheduled=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
   res.json({ok:true,scheduledExecution:true,schedulerMode:'best_effort_while_service_awake',scheduleHours:24,schedulerNote:'Runs on startup and checks every 15 minutes while this web service is awake. A sleeping free service cannot guarantee exact-time daily execution.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
 });
-app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6, 60*60*1000), async (req,res) => {
+app.post('/api/automation/run-cycle', requireAuth, requireMasterAutomation, limited('automation-cycle', 6, 60*60*1000), async (req,res) => {
   if (automationCycleRunning) return res.status(409).json({error:'An automation cycle is already running. Refresh the status in a moment.'});
   automationCycleRunning=true;
   try {
@@ -2801,7 +2806,9 @@ app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6
     const run={id:crypto.randomUUID(),kind:'full_cycle',status:'Completed · review tasks generated',created:now,counts:snapshot.counts,modules:Object.keys(snapshot.modules),scheduledExecution:false};
     const next=syncPersistentAgentTasks(snapshot,structuredClone(state));
     await saveState(next);
-    const planning=await prepareHighestPriorityTaskPlan(state.agentTasks||[]).catch(error=>{console.error('Agent task planning failed:',error.message);return {prepared:false,reason:'planning_error'};});
+    const planning=departmentPermission(automationConfig,'revenue',2).allowed
+      ? await prepareHighestPriorityTaskPlan(state.agentTasks||[]).catch(error=>{console.error('Agent task planning failed:',error.message);return {prepared:false,reason:'planning_error'};})
+      : {prepared:false,reason:'revenue_intelligence_below_level_2'};
     run.taskPlanning=planning;
     const execution=await executeSafeInternalTaskPlan().catch(error=>{console.error('Safe internal task execution failed:',error.message);return {executed:false,reason:'execution_error'};});
     run.taskExecution=execution;
@@ -2910,6 +2917,8 @@ async function executeSafeInternalTaskPlan() {
 let scheduledAgentCycleRunning = false;
 async function runScheduledAgentCycle(trigger='interval') {
   if (scheduledAgentCycleRunning || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
+  const automationConfig=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+  if(automationConfig.masterEnabled===false) return {skipped:true,reason:'master_automation_paused'};
   const previous=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
   const due=!previous || Date.now()-Date.parse(previous.created||0)>=24*60*60*1000;
   if (!due) return { skipped:true, reason:'not_due' };
@@ -2972,7 +2981,7 @@ function startAgentScheduler() {
   if (typeof timer.unref==='function') timer.unref();
 }
 
-app.post('/api/automation/run', requireAuth, limited('automation', 5, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
+app.post('/api/automation/run', requireAuth, requireDepartmentLevel('leads',1), requireDepartmentLevel('revenue',2), requireDepartmentLevel('content',2), limited('automation', 5, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
   if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) {
     return res.status(503).json({ error: 'AI is not configured. Check OPENAI_API_KEY and OPENAI_MODEL in Render.' });
   }
