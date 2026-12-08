@@ -75,7 +75,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -274,6 +274,38 @@ $('#seo-create-tasks').addEventListener('click',async()=>{
  try{const data=await api('/api/seo/audits/'+encodeURIComponent(latestSeoAudit.id)+'/create-tasks',{method:'POST',body:JSON.stringify({})});status.textContent=data.created+' approval tasks added. Open Agent Tasks to plan them.'}
  catch(error){status.textContent=error.message}
  finally{button.disabled=false}
+});
+
+async function loadSeoAutomationStatus(){
+ const box=$('#seo-automation-summary');if(!box)return;
+ try{const data=await api('/api/seo/automation/status');const rows=Object.entries(data.functions||{}).map(([key,item])=>'<span class="seo-permission-chip"><strong>'+esc(item.name)+'</strong> · '+(item.enabled?'Level '+item.effectiveLevel:'OFF')+'</span>').join('');
+ box.innerHTML='<p>Main SEO level: <strong>'+esc(data.parentLevel)+'</strong> · Master switch: <strong>'+(data.masterEnabled?'ON':'PAUSED')+'</strong></p><div class="seo-permission-list">'+rows+'</div><small>'+esc(data.ceilingRule)+'</small>';
+ }catch(error){box.textContent='Could not load SEO function permissions: '+error.message}
+}
+$('#seo-onpage-run').addEventListener('click',async()=>{
+ const button=$('#seo-onpage-run'),box=$('#seo-onpage-results');
+ if(!latestSeoAudit?.id){box.textContent='Run a technical SEO audit first.';return}
+ button.disabled=true;box.textContent='Reviewing on-page signals from the saved crawl…';
+ try{const data=await api('/api/seo/on-page/audit',{method:'POST',body:JSON.stringify({auditId:latestSeoAudit.id})}),r=data.report;
+ box.innerHTML='<div class="record"><strong>'+esc(r.summary.pagesReviewed)+' pages reviewed · '+esc(r.summary.findings)+' finding groups</strong><p>'+esc(r.scope.coverageNote)+'</p><h5>Findings</h5>'+(r.findings||[]).map(x=>'<div class="item"><strong>'+esc(x.severity)+' · '+esc(x.code)+'</strong><p>'+esc(x.affectedPages)+' sampled pages affected</p></div>').join('')+'<h5>Duplicate titles</h5>'+(r.duplicateTitles||[]).map(x=>'<p>'+esc(x.value)+' · '+esc(x.urls.join(', '))+'</p>').join('')+'<h5>Duplicate descriptions</h5>'+(r.duplicateDescriptions||[]).map(x=>'<p>'+esc(x.value)+' · '+esc(x.urls.join(', '))+'</p>').join('')+'<p class="muted">Saved report · '+esc(r.createdAt)+'</p></div>';
+ }catch(error){box.textContent=error.message}finally{button.disabled=false}
+});
+$('#seo-content-run').addEventListener('click',async()=>{
+ const button=$('#seo-content-run'),box=$('#seo-content-results'),topic=$('#seo-content-topic').value.trim(),targetUrl=$('#seo-content-url').value.trim();
+ if(!latestSeoAudit?.id){box.textContent='Run a technical SEO audit first.';return}
+ if(!topic){box.textContent='Enter a topic or page purpose.';return}
+ button.disabled=true;box.textContent='Preparing an evidence-based draft…';
+ try{const data=await api('/api/seo/content/draft',{method:'POST',body:JSON.stringify({auditId:latestSeoAudit.id,topic,targetUrl})}),d=data.draft;
+ box.innerHTML='<article class="record"><div><strong>Draft · owner review required</strong><h4>'+esc(d.titleTag)+'</h4><p><b>Meta description:</b> '+esc(d.metaDescription)+'</p><p><b>H1:</b> '+esc(d.h1)+'</p><p><b>Search intent hypothesis:</b> '+esc(d.searchIntentHypothesis||'Not supplied')+'</p><h5>Content draft</h5><pre class="seo-content-preview">'+esc(d.draft)+'</pre><h5>Fact checks</h5><ul>'+(d.factChecks||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><h5>Internal links</h5><ul>'+(d.internalLinkSuggestions||[]).map(x=>'<li>'+esc(x.anchorText||'Suggested link')+' · '+esc(x.url)+'</li>').join('')+'</ul><p class="muted">Saved draft · not published · no website changes made.</p></div></article>';
+ }catch(error){box.textContent=error.message}finally{button.disabled=false}
+});
+$('#seo-local-run').addEventListener('click',async()=>{
+ const button=$('#seo-local-run'),box=$('#seo-local-results');
+ if(!latestSeoAudit?.id){box.textContent='Run a technical SEO audit first.';return}
+ button.disabled=true;box.textContent='Checking supplied business details and crawl signals…';
+ try{const data=await api('/api/seo/local/audit',{method:'POST',body:JSON.stringify({auditId:latestSeoAudit.id,businessName:$('#seo-local-name').value,address:$('#seo-local-address').value,phone:$('#seo-local-phone').value,serviceAreas:$('#seo-local-areas').value.split(',').map(x=>x.trim()).filter(Boolean)})}),r=data.report;
+ box.innerHTML='<article class="record"><div><strong>Local SEO review · '+esc(r.summary.findings)+' recommendations</strong><p>'+esc(r.summary.pagesSampled)+' pages sampled · LocalBusiness schema detected on '+esc(r.summary.localBusinessSchemaPages.length)+' pages</p>'+(r.findings||[]).map(x=>'<div class="item"><strong>'+esc(x.priority)+' · '+esc(x.item)+'</strong><p>'+esc(x.evidence)+'</p><p>'+esc(x.action)+'</p></div>').join('')+'<h5>Backlink data</h5><p>'+esc(r.backlinkEvidence.note)+'</p><h5>Business profile data</h5><p>'+esc(r.businessProfileEvidence.note)+'</p><p class="muted">No backlink counts, local rankings or profile ownership were measured.</p></div></article>';
+ }catch(error){box.textContent=error.message}finally{button.disabled=false}
 });
 
 let latestSeoAudit=null;
