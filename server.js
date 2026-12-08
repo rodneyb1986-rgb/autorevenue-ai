@@ -1810,7 +1810,8 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
         businessName,contactName,businessWebsite,customerNotes:notes
       }
     });
-    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:true});
+    const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
+    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:stripeMode !== 'live'});
   } catch(error) {
     console.error('Public AutoRevenue AI Search Intelligence checkout failed:',error.message);
     res.status(502).json({error:'Secure checkout could not start. Please try again or contact support.'});
@@ -1820,9 +1821,9 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
 require('./lib/hayspear-admin').registerHayspearAdminRoutes(app, { requireAuth, aiDailyBudget, createBudgetedOpenAI, recordAIUsage, getState: () => state });
 
 app.get('*', (req, res) => {
-  const file = path.join(PUBLIC, 'index.html');
-  if (!fs.existsSync(file)) return res.status(500).send('Missing public/index.html');
-  res.sendFile(file);
+  // All public pages and the private workspace have explicit routes or are served by express.static.
+  // Do not return the admin HTML with HTTP 200 for unknown URLs: that creates soft-404s and duplicate crawlable pages.
+  res.status(404).type('text/plain').send('Not Found');
 });
 async function ensureSeoServiceProducts() {
   const tiers = [
