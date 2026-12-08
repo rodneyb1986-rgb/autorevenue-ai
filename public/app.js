@@ -232,7 +232,10 @@ async function loadSeoReportHistory(){
   const items=[
    ...(data.searchConsole||[]).map(x=>({kind:'Search Console',date:x.fetchedAt,detail:x.siteUrl+' · '+x.clicks+' clicks · '+x.impressions+' impressions'})),
    ...(data.pageSpeed||[]).map(x=>({kind:'PageSpeed mobile',date:x.fetchedAt,detail:x.url+' · Performance '+(x.scores?.performance??'—')+'/100'})),
-   ...(data.competitors||[]).map(x=>({kind:'Competitor comparison',date:x.createdAt,detail:x.yourSite?.target+' · '+(x.competitors||[]).length+' competitors'}))
+   ...(data.competitors||[]).map(x=>({kind:'Competitor comparison',date:x.createdAt,detail:x.yourSite?.target+' · '+(x.competitors||[]).length+' competitors'})),
+   ...(data.onPage||[]).map(x=>({kind:'On-page SEO review',date:x.createdAt,detail:x.target+' · '+(x.summary?.pagesReviewed||0)+' pages reviewed'})),
+   ...(data.local||[]).map(x=>({kind:'Local SEO review',date:x.createdAt,detail:x.target+' · '+(x.findings||[]).length+' recommendations'})),
+   ...(data.contentDrafts||[]).map(x=>({kind:'SEO content draft · not published',date:x.createdAt,detail:x.topic+' · '+x.target}))
   ].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,15);
   $('#seo-report-history').innerHTML=items.map(x=>'<div class="record"><div><strong>'+esc(x.kind)+'</strong><p>'+esc(x.detail)+'</p><small>'+esc(new Date(x.date).toLocaleString())+'</small></div></div>').join('')||'<div class="empty">No saved reports yet.</div>';
  }catch(error){$('#seo-report-history').textContent=error.message}
