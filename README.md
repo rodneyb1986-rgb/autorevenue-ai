@@ -1,64 +1,76 @@
 # AutoRevenue AI 2.0
 
-Approval-first revenue operations workspace. This branch is an isolated test build; it does not change main.
+Approval-first revenue operations workspace. This branch is an isolated test build; it does not change `main`.
 
-## SEO Super Agent documentation
+## Agent documentation
 
+- [Agent capability matrix](docs/AGENT_CAPABILITY_MATRIX.md)
+- [Agent operating model](docs/AGENT_OPERATING_MODEL.md)
 - [SEO Super Agent User Manual](docs/SEO_SUPER_AGENT_USER_MANUAL.md)
 - [Technical SEO Agent Standard](docs/SEO_AGENT_STANDARD.md)
 - [SEO Integrations Setup](docs/SEO_INTEGRATIONS_SETUP.md)
 - [SEO Service Product Architecture](docs/SEO_SERVICE_PRODUCT_ARCHITECTURE.md)
 
-The user manual describes current test-build workflows and explicitly identifies capabilities that still require verification before customer launch.
+## Test deployment
 
-## Deploy to a separate Render test service
-
-- Build command: npm install
-- Start command: npm start
+- Test branch: `autorevenue-ai-2.0-test`
+- Test service: `autorevenue-ai-2-0-test`
+- Build command: `npm install`
+- Start command: `npm start`
 - Runtime: Node.js 20+
+- Production branch `main` and production Render service are separate.
 
 ## Required Render environment variables
 
-- ADMIN_PASSWORD: private dashboard sign-in password.
-- OPENAI_API_KEY: API key for the OpenAI project.
-- OPENAI_MODEL: exact model ID enabled for that API project. Do not guess this value.
-- DATABASE_URL: required PostgreSQL connection string for durable hosted workspace data.
-- PGSSLMODE: optional; set to disable only for a database that explicitly does not use TLS.
+- `ADMIN_PASSWORD`: private dashboard sign-in password.
+- `OPENAI_API_KEY`: API key for the OpenAI project.
+- `OPENAI_MODEL`: exact model ID enabled for that API project. Do not guess this value.
+- `DATABASE_URL`: required PostgreSQL connection string for durable hosted workspace data.
+- `PGSSLMODE`: optional; set to disable only for a database that explicitly does not use TLS.
 
-The app reports missing configuration in its health endpoint without exposing secrets. On Render, startup is refused if DATABASE_URL is absent, because the local JSON fallback is not durable across deploys/restarts.
+The app reports missing configuration in its health endpoint without exposing secrets. On Render, startup is refused if `DATABASE_URL` is absent, because the local JSON fallback is not durable across deploys/restarts.
 
-## Current capabilities
+## Current test-build capabilities
 
-- Private sign-in with expiring in-memory sessions.
-- Protected workspace state and AI generation endpoints.
-- Rate-limited sign-in and AI generation.
-- Opportunity, content, campaign, approval, and revenue workspaces.
-- PostgreSQL persistence when DATABASE_URL is configured.
-- AI generation is advisory: it does not publish, buy, message, or execute external actions.
+- Private admin sign-in uses expiring process-local sessions; customer portal sessions and login tokens are persisted in PostgreSQL.
+- Opportunity analysis and seven-day experiment planning create internal drafts, not verified market research.
+- Content Studio generates and saves internal content drafts.
+- Agent Studio provides specialist draft workflows for Content, Social Media, Lead Generation, Revenue Intelligence, and Email Marketing.
+- SEO Super Agent provides technical audits, Search Console integration, keyword research, PageSpeed, competitor analysis, on-page review, content drafting, local SEO evidence review, growth planning, and monitoring.
+- Campaigns, approval queue, revenue ledger, product checkout, customer intake, and golf partnership tracking are available in the workspace.
+- Stripe checkout and webhook handling are restricted to test-mode credentials on this isolated service.
+- Google Search Console is read-only. Hayspear product catalog access is read-only unless the dedicated test-sandbox publishing gates are explicitly configured.
+- Agent Studio outputs are saved as drafts. Social publishing, bulk lead sourcing, email marketing sends, paid advertising, purchases, and other external actions are not implied by an agent run.
 
-## PostgreSQL persistence verification
+## Agent permission model
 
-At startup, the app writes and reads a harmless singleton marker in a dedicated diagnostic table. On a later startup, it checks whether the prior startup marker is still present before updating it. This verifies PostgreSQL persistence across application restarts without changing customer or revenue records.
+- A global master automation switch pauses agent cycles.
+- Each department has a server-enforced level: Off, Monitor, Assistant, Operator, or Autonomous.
+- SEO functions have individual levels capped by the parent SEO Super Agent level.
+- Current specialist workflows create reviewable internal work. A department level does not grant a new external integration or bypass explicit action approval.
+- The Email Marketing department defaults to Off. Enable it deliberately in Workspace Settings before using its draft workflow.
+- The scheduled workspace review runs at service startup and checks every 15 minutes, with a 24-hour due interval. This is best-effort while the service is awake; the free test service can sleep, so exact-time execution is not guaranteed.
 
-## Approval model
+## Persistence and backups
 
-External integrations and actual posting/affiliate transactions are not enabled in this build. Campaigns and approvals are tracked in the workspace until those integrations are separately configured and explicitly authorized.
+At startup, the app writes and reads a harmless singleton marker in a dedicated diagnostic table. On a later startup, it checks whether the prior startup marker is still present before updating it. This verifies PostgreSQL persistence across application restarts without changing customer or revenue records. Workspace backups are retained in PostgreSQL by the server-side save routine.
 
-## AI usage safety limit
+## AI usage controls
 
-- All AI-generation and agent-planning endpoints share a PostgreSQL-backed daily request ceiling.
-- Default: 20 AI requests per rolling 24-hour rate-limit window; configure `AI_MAX_REQUESTS_PER_DAY` with a positive integer (maximum 1,000).
+- AI endpoints share a PostgreSQL-backed daily request ceiling. Default: 20 requests per rolling 24-hour window; configure `AI_MAX_REQUESTS_PER_DAY` with a positive integer (maximum 1,000).
+- The budget wrapper enforces input-size and output-token ceilings. A dollar-denominated daily cap is enforced when `AI_DAILY_BUDGET_USD`, `OPENAI_INPUT_USD_PER_1M`, and `OPENAI_OUTPUT_USD_PER_1M` are configured.
 - AI endpoints fail closed with HTTP 503 when PostgreSQL is unavailable, because an in-memory counter cannot safely enforce a durable shared limit.
-- This is a request-count ceiling, not a guaranteed dollar-denominated cost ceiling. Token-level and dollar-budget enforcement remains a later control.
+- Request-count limits are not a substitute for configuring the dollar budget and model pricing.
 - Run `npm test` to execute the built-in Node.js test suite.
 
-## 2.1 hardening changes
+## 2.1 hardening carried into the test branch
 
 - Stripe webhook event IDs are durably claimed in PostgreSQL before processing; duplicate deliveries are acknowledged without repeating order/revenue side effects. Failed processing is marked retryable, and completed events are retained for audit.
-- Browser workspace saves preserve server-owned records (orders, subscriptions, products, AI usage, automation history, agent tasks, customer tokens/sessions, SEO reports, and Google OAuth state) rather than accepting client overwrites.
-- The UI now describes the implemented approval-first permissions accurately. Research, analysis, planning, and internal drafts are supported; publishing, outreach, customer contact, data sharing, and spending remain gated.
-- The test branch is synchronized with the production removal of the equipment buyer lead/supplier finder. Historical database records are not deleted.
+- Browser workspace saves preserve server-owned records, including agent runs, automation history, tasks, payment records, customer tokens/sessions, SEO reports, and Google OAuth state.
+- Customer sessions and Google OAuth state use durable tenant-scoped PostgreSQL storage.
+- Test-only Stripe safeguards prevent live credentials and live-mode webhook events from being accepted by the test service.
+- Historical equipment buyer-finder data is not deleted.
 
-## Verification notes
+## Release verification
 
-Run `npm test` before release. A successful deploy and PostgreSQL startup probe verify service startup and persistence connectivity; they do not replace checkout, webhook, mobile-browser, or end-to-end acceptance tests. The daily AI request limit is not a guaranteed dollar spend cap. Configure model input/output rates to estimate costs, and keep the request ceiling conservative.
+A successful deploy and PostgreSQL startup probe verify service startup and persistence connectivity; they do not replace mobile-browser, checkout, webhook, customer-tenant, integration, or end-to-end acceptance tests. Production changes require a separate reviewed release and explicit approval.
