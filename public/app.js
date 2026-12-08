@@ -75,7 +75,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -914,7 +914,7 @@ async function loadAgentRuns(){
   const data=await api('/api/agents/runs');
   const runs=data.runs||[];
   if(history)history.innerHTML=runs.length?runs.slice(0,20).map(run=>'<div class="record"><div><strong>'+esc(run.label||run.department)+'</strong><p>'+esc(run.goal||'')+'</p><small>'+esc(run.status||'')+' · '+esc(new Date(run.createdAt).toLocaleString())+'</small></div></div>').join(''):'<div class="empty">No specialist runs yet.</div>';
-  for(const run of runs.slice(0,20))renderSpecialistRun(run);
+  for(const run of runs.slice(0,20).reverse())renderSpecialistRun(run);
  }catch(error){if(history)history.innerHTML='<div class="empty">'+esc(error.message)+'</div>';}
 }
 async function runSpecialistAgent(department,button){
@@ -933,3 +933,5 @@ async function runSpecialistAgent(department,button){
 }
 $$('[data-agent-run]').forEach(button=>button.addEventListener('click',()=>runSpecialistAgent(button.dataset.agentRun,button)));
 if($('#agent-runs-refresh'))$('#agent-runs-refresh').addEventListener('click',loadAgentRuns);
+
+if($('#agent-open-seo'))$('#agent-open-seo').addEventListener('click',()=>view('seo'));
