@@ -354,7 +354,7 @@ app.get('/admin', (req,res) => res.sendFile(path.join(PUBLIC,'index.html')));
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
   const requestId = crypto.randomUUID();
   const email = normalizeCustomerEmail(req.body?.email);
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
   const paidOrderMatch = (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid');
   const subscriptionMatch = (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
   const pilotMatch = isProductionPilotEmail(email);
