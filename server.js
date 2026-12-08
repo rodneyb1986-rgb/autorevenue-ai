@@ -663,7 +663,7 @@ async function customerProductSearchConsoleEvidence({customerId,website,productU
   return {...unavailable('Google access succeeded, but no query rows were returned for this exact product URL in the selected 28-day window. Check that the selected Search Console property covers the product URL.'),pageUrl:target.href,startDate,endDate};
  } catch(error){return unavailable(String(error.message||'Search Console evidence is unavailable').slice(0,260));}
 }
-app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
+app.get('/api/customer/seo/google/status', customerSession, requireSeoFunctionLevel('searchConsole',1), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
     const tenant=await customerSeoTenant(req.customerEmail);
@@ -688,7 +688,7 @@ app.get('/api/customer/seo/google/status', customerSession, async (req,res) => {
     res.set('Cache-Control','no-store').status(200).json({ok:true,connected:true,propertyAccess:false,verificationError:String(error.message||'Google property verification failed').slice(0,300),message:'Google credentials are saved, but Search Console property access could not be verified.'});
   }
 });
-app.get('/api/customer/seo/google/connect', customerSession, async (req,res) => {
+app.get('/api/customer/seo/google/connect', customerSession, requireSeoFunctionLevel('searchConsole',1), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
     if (!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET) return res.status(503).json({error:'Google OAuth is not configured on this service.'});
@@ -727,7 +727,7 @@ app.get('/api/customer/seo/google/callback', async(req,res) => {
     res.status(400).send('Google Search Console connection failed. Return to the customer portal and try again.');
   }
 });
-app.get('/api/customer/seo/google/properties', customerSession, limited('customer-seo-google-properties',10,60*60*1000), async(req,res) => {
+app.get('/api/customer/seo/google/properties', customerSession, requireSeoFunctionLevel('searchConsole',1), limited('customer-seo-google-properties',10,60*60*1000), async(req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
     const tenant=await customerSeoTenant(req.customerEmail);
@@ -816,7 +816,7 @@ app.get('/api/customer/seo/hayspear/history', customerSession, limited('customer
     return res.set('Cache-Control','no-store').json({ok:true,proposals:rows.rows.map(x=>({proposalId:x.id,productId:Number(x.product_id),productName:x.product_name,proposal:x.proposal,status:x.status,createdAt:x.created_at,updatedAt:x.updated_at,rollbackAvailable:x.status==='published'}))});
   } catch(error){console.error('Hayspear SEO history failed:',error.message);return res.status(503).json({error:'Could not load Hayspear SEO history.'});}
 });
-app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, limited('customer-seo-hayspear-proposal',15,60*60*1000), aiDailyBudget, async (req,res) => {
+app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, requireSeoFunctionLevel('onPage',2), limited('customer-seo-hayspear-proposal',15,60*60*1000), aiDailyBudget, async (req,res) => {
   try {
     if(!/^\d+$/.test(req.params.id))return res.status(400).json({error:'Invalid BigCommerce product ID.'});
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
@@ -858,7 +858,7 @@ app.post('/api/customer/seo/hayspear/products/:id/proposal', customerSession, li
     return res.set('Cache-Control','no-store').status(201).json({ok:true,proposalId,proposal:data.proposal,recommendation:rec,approvalToken:data.approvalToken,storeChanged:false,publishingEnabled:Boolean(sandboxGate&&managerWritesEnabled),publishingNote:sandboxGate&&managerWritesEnabled?'Sandbox publishing is enabled; separate explicit approval is still required.':'Preview only. Publishing remains locked until the sandbox store and test-only write gates are verified.'});
   }catch(error){console.error('Hayspear AI product SEO proposal failed:',error.message);return res.status(503).json({error:'Could not generate the Hayspear product SEO recommendation. No store changes were made.'});}
 });
-app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, limited('customer-seo-hayspear-publish',10,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, requireSeoFunctionLevel('onPage',3), limited('customer-seo-hayspear-publish',10,60*60*1000), async (req,res) => {
   try {
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({error:'Invalid BigCommerce product ID.'});
     if (req.body?.approved!==true || typeof req.body?.approvalToken!=='string' || typeof req.body?.proposalId!=='string') return res.status(400).json({error:'A reviewed proposal, proposal ID and explicit owner approval are required.'});
@@ -896,7 +896,7 @@ app.post('/api/customer/seo/hayspear/products/:id/publish', customerSession, lim
   }
 });
 
-app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, limited('customer-seo-hayspear-rollback',5,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/hayspear/products/:id/rollback', customerSession, requireSeoFunctionLevel('onPage',3), limited('customer-seo-hayspear-rollback',5,60*60*1000), async (req,res) => {
   try {
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({error:'Invalid BigCommerce product ID.'});
     if (req.body?.approved!==true || typeof req.body?.proposalId!=='string') return res.status(400).json({error:'A separate explicit rollback approval and proposal ID are required.'});
@@ -953,7 +953,7 @@ app.delete('/api/customer/seo/projects/:id', customerSession, limited('customer-
     res.json({ok:true,deletedProject:result.rows[0]});
   } catch(error) { console.error('Customer SEO project delete failed:',error.message); res.status(503).json({error:'Could not delete this project right now.'}); }
 });
-app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('customer-seo-audit',3,60*60*1000,{skip:req=>req.headers['x-autorevenue-internal-seo-audit']===INTERNAL_SEO_AUDIT_TOKEN}), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/audit', customerSession, requireSeoFunctionLevel('audit',1), limited('customer-seo-audit',3,60*60*1000,{skip:req=>req.headers['x-autorevenue-internal-seo-audit']===INTERNAL_SEO_AUDIT_TOKEN}), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
     const tenant=await customerSeoTenant(req.customerEmail);
@@ -1011,7 +1011,7 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, limited('custo
 });
 
 
-app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, limited('customer-seo-audit-job',3,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, requireSeoFunctionLevel('audit',1), limited('customer-seo-audit-job',3,60*60*1000), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to run audits.'});
     if (!pool) return res.status(503).json({error:'Persistent storage is required for background SEO audits.'});
@@ -1052,7 +1052,7 @@ app.get('/api/customer/seo/audit-jobs/:jobId', customerSession, async (req,res) 
   }catch(error){console.error('Customer SEO audit job status failed:',error.message);res.status(503).json({error:'Could not retrieve audit status.'});}
 });
 
-app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited('customer-seo-growth-plan',3,60*60*1000), aiDailyBudget, async (req,res) => {
+app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, requireSeoFunctionLevel('growth',2), limited('customer-seo-growth-plan',3,60*60*1000), aiDailyBudget, async (req,res) => {
   const trace=crypto.randomUUID();res.setHeader('X-AutoRevenue-Trace',trace);
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
@@ -1094,7 +1094,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, limited(
   }catch(error){console.error('Customer SEO Growth Plan failed:',{trace,message:error.message});res.status(/budget|limit/i.test(error.message)?429:400).json({error:'The Growth Plan could not be generated. Check the latest audit and try again.'});}
 });
 
-app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req,res) => {
+app.get('/api/customer/seo/projects/:id/monitoring', customerSession, requireSeoFunctionLevel('monitoring',1), async (req,res) => {
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if (!entitlement) return res.status(403).json({error:'An active SEO service subscription is required.'});
@@ -1106,7 +1106,7 @@ app.get('/api/customer/seo/projects/:id/monitoring', customerSession, async (req
     res.set('Cache-Control','no-store').json({ok:true,schedule:result.rows[0]||{enabled:false,frequency_days:7,next_run_at:null,last_run_at:null,last_error:null}});
   } catch(error) { console.error('SEO monitoring read failed:',error.message); res.status(503).json({error:'Monitoring settings are temporarily unavailable.'}); }
 });
-app.put('/api/customer/seo/projects/:id/monitoring', customerSession, limited('customer-seo-monitoring',10,60*60*1000), async (req,res) => {
+app.put('/api/customer/seo/projects/:id/monitoring', customerSession, requireSeoFunctionLevel('monitoring',1), limited('customer-seo-monitoring',10,60*60*1000), async (req,res) => {
   const enabled=req.body?.enabled===true;
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
@@ -1182,7 +1182,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }catch(error){console.error('Customer SEO target refresh failed:',error.message);res.status(503).json({error:'Could not refresh audited page targets.'});}
 });
 
-app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/draft', customerSession, limited('customer-seo-action-draft',10,60*60*1000), aiDailyBudget, async (req,res) => {
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/draft', customerSession, requireSeoFunctionLevel('content',2), limited('customer-seo-action-draft',10,60*60*1000), aiDailyBudget, async (req,res) => {
   const trace=crypto.randomUUID();res.setHeader('X-AutoRevenue-Trace',trace);
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
@@ -1228,7 +1228,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     res.status(/budget|limit/i.test(message)?429:400).json({error:'Could not prepare the SEO draft. Check the source audit and try again.'});
   }
 });
-app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-plan', customerSession, limited('customer-seo-implementation-plan',20,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-plan', customerSession, requireSeoFunctionLevel('growth',2), limited('customer-seo-implementation-plan',20,60*60*1000), async (req,res) => {
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
@@ -1258,7 +1258,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     res.set('Cache-Control','no-store').status(201).json({ok:true,implementationPlan:plan,action});
   }catch(error){console.error('Customer SEO implementation plan failed:',error.message);res.status(503).json({error:'Could not prepare the implementation plan.'});}
 });
-app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-approve', customerSession, limited('customer-seo-implementation-approve',20,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/implementation-approve', customerSession, requireSeoFunctionLevel('growth',2), limited('customer-seo-implementation-approve',20,60*60*1000), async (req,res) => {
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
@@ -1285,7 +1285,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }catch(error){console.error('Customer SEO implementation approval failed:',error.message);res.status(503).json({error:'Could not save final implementation approval.'});}
 });
 
-app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/validate', customerSession, limited('customer-seo-validation',5,60*60*1000), async (req,res) => {
+app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId/validate', customerSession, requireSeoFunctionLevel('audit',1), limited('customer-seo-validation',5,60*60*1000), async (req,res) => {
   try {
     const entitlement=getCustomerSeoEntitlement(req.customerEmail);
     if(!entitlement||!['growth','super_agent'].includes(entitlement.tier.id)) return res.status(403).json({error:'SEO Growth or SEO Super Agent is required.'});
@@ -1358,7 +1358,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }
 });
 
-app.get('/api/customer/seo/projects/:id/reports', customerSession, async (req,res) => {
+app.get('/api/customer/seo/projects/:id/reports', customerSession, requireSeoFunctionLevel('monitoring',1), async (req,res) => {
   try {
     if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required to view reports.'});
     const tenant=await customerSeoTenant(req.customerEmail);
@@ -2219,7 +2219,7 @@ app.post('/api/seo/content/draft',requireAuth,requireSeoFunctionLevel('content',
     res.json({ok:true,draft:saved,publication:{enabled:false,reason:'Publishing is a separate permission and approval workflow.'}});
   }catch(error){console.error('SEO content drafting failed:',error.message);res.status(502).json({error:'SEO content draft could not be completed: '+String(error.message||'Unknown error').slice(0,180)});}
 });
-app.get('/api/seo/reports',requireAuth,(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
+app.get('/api/seo/reports',requireAuth,requireSeoFunctionLevel('monitoring',1),(req,res)=>res.json({ok:true,searchConsole:(state.seoSearchConsoleReports||[]).slice(0,10),pageSpeed:(state.seoPageSpeedReports||[]).slice(0,10),competitors:(state.seoCompetitorReports||[]).slice(0,10)}));
 app.get('/api/seo/integrations/status',requireAuth,(req,res)=>{
   let legacyKeyConfigured=false;
   try { const raw=process.env.GOOGLE_SERVICE_ACCOUNT_JSON; if(raw){const parsed=JSON.parse(raw);legacyKeyConfigured=Boolean(parsed.client_email&&parsed.private_key);} } catch {}
@@ -2233,7 +2233,7 @@ function googleOAuthRedirectUri(){
   const url=new URL(base); if(!['https:','http:'].includes(url.protocol))throw new Error('APP_BASE_URL must be an HTTP or HTTPS URL.');
   return url.origin+'/api/seo/google/callback';
 }
-app.get('/api/seo/google/connect',requireAuth,(req,res)=>{
+app.get('/api/seo/google/connect',requireAuth,requireSeoFunctionLevel('searchConsole',1),(req,res)=>{
   if(!process.env.GOOGLE_OAUTH_CLIENT_ID||!process.env.GOOGLE_OAUTH_CLIENT_SECRET)return res.status(503).json({error:'Add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to the test Render service first.'});
   try{
     const stateToken=crypto.randomBytes(32).toString('hex');
@@ -2255,7 +2255,7 @@ app.get('/api/seo/google/callback',async(req,res)=>{
     res.redirect('/?google_oauth=connected#seo');
   }catch(error){console.error('Google Search Console OAuth callback failed:',error.message);res.status(400).send('Google connection failed: '+String(error.message||'OAuth error').slice(0,250)+'. Return to AutoRevenue AI and try again.');}
 });
-app.get('/api/seo/search-console/properties',requireAuth,limited('seo-search-console-properties',10,60*60*1000),async(req,res)=>{
+app.get('/api/seo/search-console/properties',requireAuth,requireSeoFunctionLevel('searchConsole',1),limited('seo-search-console-properties',10,60*60*1000),async(req,res)=>{
   try {
     let accessToken=null;
     if(state.googleOAuth?.refreshTokenEncrypted){
@@ -2625,13 +2625,13 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,requireSeoFunctionLevel(
   }
 });
 
-app.get('/api/seo/growth-plan',requireAuth,(req,res)=>{
+app.get('/api/seo/growth-plan',requireAuth,requireSeoFunctionLevel('growth',1),(req,res)=>{
   const report=(state.seoStrategyReports||[]).find(item=>item.kind==='seo_super_agent_growth_plan')||null;
   res.setHeader('Cache-Control','no-store');
   res.json({ok:true,report});
 });
 
-app.get('/api/seo/audits',requireAuth,(req,res)=>{
+app.get('/api/seo/audits',requireAuth,requireSeoFunctionLevel('audit',1),(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
 app.post('/api/seo/audit',requireAuth,requireSeoFunctionLevel('audit',1), limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
@@ -2935,6 +2935,7 @@ async function runScheduledAgentCycle(trigger='interval') {
 let seoMonitoringCycleRunning=false;
 async function runDueSeoMonitoring() {
   if(!pool||!storageReady||seoMonitoringCycleRunning) return {skipped:true};
+  if(!seoPermission(state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS,'monitoring',1).enabled||!seoPermission(state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS,'audit',1).enabled) return {skipped:true,reason:'SEO monitoring or audit permission is paused or below Level 1.'};
   seoMonitoringCycleRunning=true;
   let processed=0;
   try {
