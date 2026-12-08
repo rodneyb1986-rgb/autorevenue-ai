@@ -40,7 +40,7 @@ The app reports missing configuration in its health endpoint without exposing se
 - Campaigns, approval queue, revenue ledger, product checkout, customer intake, and golf partnership tracking are available in the workspace.
 - Stripe checkout and webhook handling are restricted to test-mode credentials on this isolated service.
 - Google Search Console is read-only. Hayspear product catalog access is read-only unless the dedicated test-sandbox publishing gates are explicitly configured.
-- Agent Studio outputs are saved as drafts. Social publishing, bulk lead sourcing, email marketing sends, paid advertising, purchases, and other external actions are not implied by an agent run.
+- Agent Studio outputs are saved as drafts. Social publishing, bulk lead sourcing, general email marketing sends, paid advertising, purchases, and other external actions are not implied by an agent run. A separate one-off Washburn proposal sender is hard-coded to `info@hayspear.com` and requires explicit `confirm: true`; it is not a general email campaign integration.
 
 ## Agent permission model
 
