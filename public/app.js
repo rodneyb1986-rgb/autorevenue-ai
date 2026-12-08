@@ -49,10 +49,12 @@ function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadS
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
+let seoSearchConsoleConfigured = false;
 async function loadSeoIntegrations(){
  try{
   const data=await api('/api/seo/integrations/status');
   const g=data.searchConsole||{};
+  seoSearchConsoleConfigured=Boolean(g.configured);
   $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
   $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
@@ -226,17 +228,33 @@ $('#run-seo-agent').addEventListener('click',async()=>{
  auditStatus.textContent='SEO Super Agent: crawling the site and collecting technical evidence…';
  planStatus.textContent='Waiting for the audit to finish…';
  try{
+  await loadSeoIntegrations();
   const auditData=await api('/api/seo/audit',{method:'POST',body:JSON.stringify({url})});
   renderSeoAudit(auditData.audit);await loadSeoAudits();
   auditStatus.textContent='Audit complete · '+auditData.audit.pagesCrawled+' pages · '+auditData.audit.issues.length+' findings';
-  planStatus.textContent='SEO Super Agent: prioritizing findings and preparing approval-required work…';
+  const property=$('#seo-gsc-property').value.trim();
+  let searchConsoleStatus='';
+  if(seoSearchConsoleConfigured&&property){
+   planStatus.textContent='Technical audit complete. Refreshing connected Google Search Console data…';
+   const days=28,end=new Date(Date.now()-3*86400000),start=new Date(Date.now()-(days+3)*86400000);
+   try{
+    const gscData=await api('/api/seo/search-console',{method:'POST',body:JSON.stringify({siteUrl:property,startDate:start.toISOString().slice(0,10),endDate:end.toISOString().slice(0,10)})});
+    renderSearchConsole(gscData.report);
+    searchConsoleStatus='Fresh Google Search Console data was included ('+gscData.report.startDate+' to '+gscData.report.endDate+').';
+   }catch(gscError){
+    searchConsoleStatus='Search Console refresh was unavailable ('+gscError.message+'); the agent will use the most recent saved report, if available.';
+   }
+  }else{
+   searchConsoleStatus='No configured Search Console property was available for an automatic refresh; the agent will use the most recent saved report, if available.';
+  }
+  planStatus.textContent='SEO Super Agent: building the plan from crawl evidence and the latest available Google data…';
   const planData=await api('/api/seo/agent/build-growth-plan',{method:'POST',body:JSON.stringify({auditId:auditData.audit.id})});
   const r=planData.report;
   const escList=(items)=>'<ul>'+((items||[]).map(x=>'<li>'+esc(x)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
   $('#seo-growth-plan').innerHTML='<article class="record"><div><strong>Executive summary</strong><p>'+esc(r.executiveSummary)+'</p><small>'+esc(r.evidenceScope.pagesSampled)+' pages sampled · Search Console: '+(r.evidenceScope.searchConsoleRange?esc(r.evidenceScope.searchConsoleRange.startDate)+' to '+esc(r.evidenceScope.searchConsoleRange.endDate):'not connected for this property')+' · PageSpeed: '+(r.evidenceScope.pageSpeedAvailable?'available':'not available')+'</small></div></article>'+
    '<article class="record"><div><strong>Prioritized action plan · '+r.actions.length+' actions</strong>'+r.actions.map((a,i)=>'<div class="record"><div><b>'+esc(i+1)+'. '+esc(a.title)+'</b><p>'+esc(a.rationale)+'</p><small>'+esc(a.priority)+' priority · '+esc(a.confidence)+' confidence · effort '+esc(a.effort)+' · '+esc(a.category)+'</small><p><b>Evidence:</b> '+esc(a.evidence)+'</p><p><b>URLs:</b> '+esc(a.affectedUrls.join(', ')||'Not established')+'</p><b>Steps</b>'+escList(a.steps)+'<p><b>Validation:</b> '+esc(a.validation)+'</p><p><b>KPI:</b> '+esc(a.kpi)+'</p><small>Approval required before implementation.</small></div></div>').join('')+'</div></article>'+
    '<article class="record"><div><strong>Evidence gaps</strong>'+escList(r.dataGaps)+'</div></article>';
-  planStatus.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No website changes, publishing, outreach or spending occurred.';
+  planStatus.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. '+searchConsoleStatus+' No website changes, publishing, outreach or spending occurred.';
   await loadSeoReportHistory();
  }catch(error){
   const message=error.message||'SEO Agent run failed.';
