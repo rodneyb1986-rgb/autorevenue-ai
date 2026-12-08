@@ -315,6 +315,14 @@ async function requireAuth(req, res, next) {
 
 function normalizeCustomerEmail(value) { return String(value || '').trim().toLowerCase().slice(0, 254); }
 function sha256(value) { return crypto.createHash('sha256').update(String(value)).digest('hex'); }
+// Production pilot access is explicit, allowlisted, and disabled outside live mode.
+function isProductionPilotEmail(email) {
+  const liveMode = String(process.env.STRIPE_MODE || '').trim().toLowerCase() === 'live';
+  const enabled = String(process.env.SEO_PILOT_ENABLED || '').trim().toLowerCase() === 'true';
+  if (!liveMode || !enabled) return false;
+  const allowed = String(process.env.SEO_PILOT_EMAILS || '').split(',').map(normalizeCustomerEmail).filter(Boolean);
+  return allowed.includes(normalizeCustomerEmail(email));
+}
 async function sendCustomerMagicLink(email, rawToken) {
   if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) throw new Error('Customer email delivery is not configured.');
   let base;
@@ -325,6 +333,7 @@ async function sendCustomerMagicLink(email, rawToken) {
   const response = await fetch('https://api.resend.com/emails', { method:'POST', headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'}, body:JSON.stringify({from:process.env.EMAIL_FROM,to:[email],subject:'Your AutoRevenue AI sign-in link',html}) });
   const result = await response.json().catch(()=>({}));
   if (!response.ok) throw new Error('Email provider returned HTTP ' + response.status);
+  return { emailId: result.id || null, portalOrigin: base.origin };
 }
 async function customerSession(req, res, next) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -343,18 +352,29 @@ app.use('/admin', (req, res, next) => {
 });
 app.get('/admin', (req,res) => res.sendFile(path.join(PUBLIC,'index.html')));
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
+  const requestId = crypto.randomUUID();
   const email = normalizeCustomerEmail(req.body?.email);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
-  const eligible = (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
-    (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
+  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
+  const paidOrderMatch = (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid');
+  const subscriptionMatch = (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
+  const pilotMatch = isProductionPilotEmail(email);
+  const eligible = paidOrderMatch || subscriptionMatch || pilotMatch;
+  const diagnostic = {requestId, emailFingerprint:sha256(email).slice(0,12), eligible, paidOrderMatch, subscriptionMatch, pilotMatch, orderCount:(state.orders || []).length, subscriptionCount:(state.subscriptions || []).length, stripeMode:String(process.env.STRIPE_MODE || 'test').trim().toLowerCase()};
+  console.info('[customer-signin] request_received', JSON.stringify(diagnostic));
   if (eligible) {
     const raw = crypto.randomBytes(32).toString('hex');
     const next = structuredClone(state);
     next.customerLoginTokens = (next.customerLoginTokens || []).filter(x => Date.parse(x.expiresAt) > Date.now() && !x.usedAt).slice(-100);
     next.customerLoginTokens.push({tokenHash:sha256(raw),email,expiresAt:new Date(Date.now()+15*60*1000).toISOString(),createdAt:new Date().toISOString(),usedAt:null});
     await saveState(next);
-    try { await sendCustomerMagicLink(email,raw); }
-    catch (error) { console.error('Customer sign-in email failed:',error.message); }
+    try {
+      const delivery = await sendCustomerMagicLink(email,raw);
+      console.info('[customer-signin] email_accepted', JSON.stringify({requestId,emailFingerprint:diagnostic.emailFingerprint,emailId:delivery.emailId,portalOrigin:delivery.portalOrigin}));
+    } catch (error) {
+      console.error('[customer-signin] email_failed', JSON.stringify({requestId,emailFingerprint:diagnostic.emailFingerprint,error:String(error.message || 'Email delivery failed').slice(0,200)}));
+    }
+  } else {
+    console.info('[customer-signin] not_eligible', JSON.stringify({requestId,emailFingerprint:diagnostic.emailFingerprint}));
   }
   // Same response whether or not an account exists; do not disclose account membership.
   res.json({ok:true,message:'If this email matches an eligible customer account, a secure sign-in link will arrive shortly.'});
