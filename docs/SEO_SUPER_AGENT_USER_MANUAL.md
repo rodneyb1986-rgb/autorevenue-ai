@@ -227,3 +227,21 @@ A complete SEO Super Agent must reliably deliver the full loop:
 **Discover → Crawl → Diagnose → Research → Prioritize → Plan → Draft → Obtain approval → Implement through an authorized integration → Verify → Report → Monitor.**
 
 The current approval-first test build supports meaningful parts of discovery, crawling, technical diagnosis, research/integration paths, planning, drafts, reports, and customer project workflows. The final release gate is not met until all integrations, customer tenancy, cost controls, monitoring reliability, UI workflows, and end-to-end acceptance tests are verified.
+## 12. SEO Super Agent automation controls
+
+The admin Workspace Settings page contains a master automation switch, a main SEO Super Agent level, and ten independent function levels: Website Audits, Keyword Research, Google Search Console, Competitor Intelligence, Technical SEO, On-Page SEO, SEO Content Creator, Local SEO & Backlinks, Growth Planner, and Monitoring & Reporting.
+
+Permission rule: the effective level for each SEO function is the lower of the main SEO Super Agent level and that function's selected level. The master switch overrides all function settings. The server enforces these checks on the admin and customer SEO action routes; hiding a button is not the security boundary.
+
+Level guide:
+- **Off (0):** the function's protected actions are blocked.
+- **Level 1 — Monitor:** read-only checks, reports and monitoring.
+- **Level 2 — Assistant:** analysis, recommendations, plans and internal drafts.
+- **Level 3 — Operator:** approved internal workflow steps and higher-risk preparation; external publishing still requires its separate authorization workflow.
+- **Level 4 — Autonomous:** maximum configured internal authority, still capped by the parent SEO level and never a blanket grant to publish, message customers, spend money or change production.
+
+The SEO Specialist Workbench provides an on-page review, an evidence-based content-draft generator, and a local SEO review. Content drafts are saved as unpublished drafts. Local SEO checks only the supplied business details and sampled website signals. Google Business Profile ownership, local rankings, backlink counts and referring-domain metrics remain unavailable until their provider integrations are connected; the agent must not invent them.
+
+The existing scheduled monitoring worker checks the Monitoring & Reporting and Website Audits permissions before processing due audits. Monitoring remains limited by the customer's paid service tier and selected schedule. A permission setting does not override subscription limits.
+
+To verify controls, sign in to the test admin workspace, open SEO Super Agent, then Workspace Settings. Change a function to Off and save; its protected server endpoint should return HTTP 403. Raise an individual function above the main SEO level; the status view must continue to show the lower effective level. Do not test publishing against production.
