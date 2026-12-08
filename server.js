@@ -1810,7 +1810,8 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
         businessName,contactName,businessWebsite,customerNotes:notes
       }
     });
-    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:true});
+    const stripeMode = String(process.env.STRIPE_MODE || 'test').trim().toLowerCase();
+    res.json({ok:true,url:session.url,sessionId:session.id,mode:session.mode,testMode:stripeMode !== 'live'});
   } catch(error) {
     console.error('Public AutoRevenue AI Search Intelligence checkout failed:',error.message);
     res.status(502).json({error:'Secure checkout could not start. Please try again or contact support.'});
