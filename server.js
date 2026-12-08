@@ -38,7 +38,7 @@ const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:
 const DEFAULT_SEO_AUTOMATION_SETTINGS = Object.freeze({audit:2,keywords:2,searchConsole:2,competitors:2,technical:2,onPage:2,content:2,localLinks:2,growth:2,monitoring:2});
 const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({"masterEnabled":true,"departments":{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0},"seoFunctions":DEFAULT_SEO_AUTOMATION_SETTINGS});
 const DEFAULT_STATE = {
-  agentConversations: [], agentLearning: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
+  agentConversations: [], agentLearning: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], seoOnPageReports: [], seoLocalReports: [], seoContentDrafts: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', automation: structuredClone(DEFAULT_AUTOMATION_SETTINGS), strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -140,10 +140,11 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['agentConversations', 'agentLearning', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'clientIntakeInvites', 'clientIntakes', 'activity'];
+const STATE_LISTS = ['agentConversations', 'agentLearning', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'seoOnPageReports', 'seoLocalReports', 'seoContentDrafts', 'clientIntakeInvites', 'clientIntakes', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
+const { seoPermission, buildOnPageReport, buildLocalSeoReport, SEO_FUNCTION_KEYS } = require('./lib/seo-automation');
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
   getLimiter: limited,
