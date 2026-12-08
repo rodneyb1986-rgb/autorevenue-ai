@@ -33,9 +33,11 @@ let requestCount = 0;
 // customer audit route without consuming a second customer-facing rate-limit slot.
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 let storageReady = false;
+const AUTOMATION_DEPARTMENTS = Object.freeze({seo:'SEO Super Agent',content:'Content Creator',social:'Social Media Agent',leads:'Lead Generation',revenue:'Revenue Intelligence',email:'Email Marketing'});
+const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({"masterEnabled":true,"departments":{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0}});
 const DEFAULT_STATE = {
   agentConversations: [], agentLearning: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
-  settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
+  settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', automation: structuredClone(DEFAULT_AUTOMATION_SETTINGS), strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
 app.disable('x-powered-by');
@@ -194,6 +196,7 @@ function cleanState(value) {
     niche: String(settings.niche || '').slice(0, 160),
     monthlyGoal: Number.isFinite(Number(settings.monthlyGoal)) ? Math.max(0, Math.min(Number(settings.monthlyGoal), 100000000)) : 500,
     autonomy: settings.autonomy === 'draft' ? 'draft' : 'approval',
+    automation: { masterEnabled: settings.automation?.masterEnabled !== false, departments: Object.fromEntries(Object.keys(AUTOMATION_DEPARTMENTS).map(key => { const n=Number(settings.automation?.departments?.[key] ?? DEFAULT_AUTOMATION_SETTINGS.departments[key]); return [key, Number.isInteger(n) ? Math.max(0,Math.min(4,n)) : DEFAULT_AUTOMATION_SETTINGS.departments[key]]; })) },
     strategies: Array.isArray(settings.strategies) ? [...new Set(settings.strategies.filter(x => ALLOWED_STRATEGIES.includes(x)))].slice(0, ALLOWED_STRATEGIES.length) : [...DEFAULT_STATE.settings.strategies]
   };
   return out;
@@ -395,6 +398,23 @@ async function requireAuth(req, res, next) {
     req.sessionToken = token; next();
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
+
+function requireDepartmentLevel(department, minimumLevel) {
+  return (req,res,next) => {
+    const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+    const level=Number(config.departments?.[department]??0);
+    if(!config.masterEnabled||!Number.isInteger(level)||level<minimumLevel){
+      const name=AUTOMATION_DEPARTMENTS[department]||department;
+      return res.status(403).json({error:name+' is '+(config.masterEnabled?'set to Level '+level:'paused by the master switch')+'. This action requires Level '+minimumLevel+' or higher.'});
+    }
+    req.automationDepartment=department;req.automationLevel=level;next();
+  };
+}
+function requireGenerationDepartment(req,res,next){
+  const type=String(req.body?.type||'content').toLowerCase();
+  return requireDepartmentLevel(/social|facebook|instagram|linkedin|tiktok/.test(type)?'social':'content',2)(req,res,next);
+}
+
 
 function normalizeCustomerEmail(value) { return String(value || '').trim().toLowerCase().slice(0, 254); }
 function sha256(value) { return crypto.createHash('sha256').update(String(value)).digest('hex'); }
@@ -1924,7 +1944,7 @@ app.post('/api/ai/test', requireAuth, limited('ai-test', 3, 10 * 60 * 1000), aiD
   }
 });
 
-app.post('/api/generate', requireAuth, limited('generate', 30, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
+app.post('/api/generate', requireAuth, requireGenerationDepartment, limited('generate', 30, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
   const { type = 'content', prompt = '', niche = '' } = req.body || {};
   if (!process.env.OPENAI_API_KEY) return res.status(503).json({ error: 'AI is not configured. Add OPENAI_API_KEY in Render environment variables.' });
   if (!process.env.OPENAI_MODEL) return res.status(503).json({ error: 'Set OPENAI_MODEL to a model available to your API project.' });
@@ -1949,7 +1969,7 @@ app.post('/api/generate', requireAuth, limited('generate', 30, 60 * 60 * 1000), 
 });
 
 
-app.post('/api/experiments/build', requireAuth, limited('experiment-build', 5, 60 * 60 * 1000), aiDailyBudget, async (req,res) => {
+app.post('/api/experiments/build', requireAuth, requireDepartmentLevel('content',3), limited('experiment-build', 5, 60 * 60 * 1000), aiDailyBudget, async (req,res) => {
   if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) return res.status(503).json({error:'AI is not configured. Check the test service settings.'});
   const opportunityId=String(req.body?.opportunityId||'').slice(0,100);
   const opportunity=(state.opportunities||[]).find(x=>String(x.id)===opportunityId);
@@ -1977,7 +1997,7 @@ app.post('/api/experiments/build', requireAuth, limited('experiment-build', 5, 6
   } catch(error){console.error('Experiment planning failed:',error.message);const timedOut=/timeout|timed out/i.test(error.message||'');res.status(timedOut?504:502).json({error:timedOut?'The AI request took too long. Try Build 7-day experiment again; no experiment or campaign was saved.':'Could not build the experiment: '+String(error.message||'Unknown error').slice(0,220)});}
 });
 
-app.post('/api/opportunities/analyze', requireAuth, limited('opportunity-analysis', 8, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
+app.post('/api/opportunities/analyze', requireAuth, requireDepartmentLevel('leads',1), limited('opportunity-analysis', 8, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
   if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) return res.status(503).json({ error: 'AI is not configured. Check OPENAI_API_KEY and OPENAI_MODEL in Render.' });
   const niche = String(req.body?.niche || state.settings.niche || '').trim().slice(0, 160);
   const focus = String(req.body?.focus || '').trim().slice(0, 1200);
@@ -2171,7 +2191,7 @@ app.get('/api/seo/search-console/properties',requireAuth,limited('seo-search-con
     res.status(400).json({error:String(error.message||'Could not load Search Console properties').slice(0,400)});
   }
 });
-app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
+app.post('/api/seo/search-console',requireAuth,requireDepartmentLevel('seo',1), limited('seo-search-console',3,60*60*1000),async(req,res)=>{
   const siteUrl=String(req.body?.siteUrl||process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'').trim().slice(0,500);
   if(!siteUrl)return res.status(400).json({error:'Enter a Search Console property URL or set GOOGLE_SEARCH_CONSOLE_SITE_URL in Render.'});
   const endDate=String(req.body?.endDate||new Date(Date.now()-3*86400000).toISOString().slice(0,10));
@@ -2190,7 +2210,7 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Search Console request failed').slice(0,300)});}
 });
-app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',8,60*60*1000),async(req,res)=>{
+app.post('/api/seo/keyword-research',requireAuth,requireDepartmentLevel('seo',1), limited('seo-keyword-research',8,60*60*1000),async(req,res)=>{
   const website=String(req.body?.website||'').trim().slice(0,2048);
   const seedTerms=Array.isArray(req.body?.seedTerms)?req.body.seedTerms.map(x=>String(x).trim().slice(0,120)).filter(Boolean).slice(0,20):[];
   let host='';
@@ -2244,7 +2264,7 @@ app.post('/api/seo/keyword-research',requireAuth,limited('seo-keyword-research',
     res.status(502).json({error:'Keyword research provider failed. Check the test-service integration settings and retry.'});
   }
 });
-app.post('/api/seo/pagespeed',requireAuth,limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
+app.post('/api/seo/pagespeed',requireAuth,requireDepartmentLevel('seo',1), limited('seo-pagespeed',4,60*60*1000),async(req,res)=>{
   const url=String(req.body?.url||'').trim().slice(0,2048);
   if(!url)return res.status(400).json({error:'Enter a public website URL.'});
   try{
@@ -2254,7 +2274,7 @@ app.post('/api/seo/pagespeed',requireAuth,limited('seo-pagespeed',4,60*60*1000),
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'PageSpeed request failed').slice(0,300)});}
 });
-app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*60*1000),async(req,res)=>{
+app.post('/api/seo/competitors',requireAuth,requireDepartmentLevel('seo',1), limited('seo-competitor-audit',2,60*60*1000),async(req,res)=>{
   const target=String(req.body?.target||'').trim().slice(0,2048);
   const competitors=Array.isArray(req.body?.competitors)?req.body.competitors.slice(0,3).map(x=>String(x||'').trim().slice(0,2048)).filter(Boolean):[];
   if(!target||!competitors.length)return res.status(400).json({error:'Enter your website and at least one competitor URL.'});
@@ -2292,7 +2312,7 @@ app.post('/api/seo/competitors',requireAuth,limited('seo-competitor-audit',2,60*
     await saveState(next);res.json({ok:true,report});
   }catch(error){res.status(400).json({error:String(error.message||'Competitor comparison failed').slice(0,300)});}
 });
-app.post('/api/seo/competitors/:id/create-tasks',requireAuth,limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/competitors/:id/create-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-competitor-gap-tasks',5,60*60*1000),async(req,res)=>{
   const report=(state.seoCompetitorReports||[]).find(x=>x.id===req.params.id);
   if(!report)return res.status(404).json({error:'Competitor comparison report not found. Run a new comparison first.'});
   const gaps=Array.isArray(report.contentTopicGaps)?report.contentTopicGaps.slice(0,20):[];
@@ -2322,7 +2342,7 @@ app.post('/api/seo/competitors/:id/create-tasks',requireAuth,limited('seo-compet
   next.activity.unshift({message:'Created '+created+' approval-required content research tasks from competitor topic gaps for '+String(report.yourSite?.target||'the target site'),at:now});
   await saveState(next);res.json({ok:true,created,candidates:gaps.length,total:next.agentTasks.length});
 });
-app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/audits/:id/create-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-create-tasks',5,60*60*1000),async(req,res)=>{
   const audit=(state.seoAudits||[]).find(x=>x.id===req.params.id);
   if(!audit)return res.status(404).json({error:'SEO audit not found.'});
   const next=structuredClone(state);next.agentTasks=Array.isArray(next.agentTasks)?next.agentTasks:[];
@@ -2341,7 +2361,7 @@ app.post('/api/seo/audits/:id/create-tasks',requireAuth,limited('seo-create-task
   await saveState(next);res.json({ok:true,created,total:next.agentTasks.length});
 });
 
-app.post('/api/seo/agent/create-data-tasks',requireAuth,limited('seo-data-tasks',5,60*60*1000),async(req,res)=>{
+app.post('/api/seo/agent/create-data-tasks',requireAuth,requireDepartmentLevel('seo',2), limited('seo-data-tasks',5,60*60*1000),async(req,res)=>{
   const gsc=(state.seoSearchConsoleReports||[])[0]||null;
   const speed=(state.seoPageSpeedReports||[])[0]||null;
   if(!gsc&&!speed)return res.status(400).json({error:'Fetch a Search Console report or run a PageSpeed test first.'});
@@ -2375,7 +2395,7 @@ app.post('/api/seo/agent/create-data-tasks',requireAuth,limited('seo-data-tasks'
   await saveState(next);res.json({ok:true,created,candidates:candidates.length,total:next.agentTasks.length});
 });
 
-app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-report',4,60*60*1000),async(req,res)=>{
+app.post('/api/seo/agent/build-audit-report',requireAuth,requireDepartmentLevel('seo',2), limited('seo-strategy-report',4,60*60*1000),async(req,res)=>{
   const target=String(req.body?.target||'').trim().slice(0,2048);
   const audit=(state.seoAudits||[]).find(x=>x.id===req.body?.auditId)|| (state.seoAudits||[]).find(x=>x.target===target);
   if(!audit)return res.status(400).json({error:'Run a technical SEO audit first.'});
@@ -2395,7 +2415,7 @@ app.post('/api/seo/agent/build-audit-report',requireAuth,limited('seo-strategy-r
   const next=structuredClone(state);next.seoStrategyReports=Array.isArray(next.seoStrategyReports)?next.seoStrategyReports:[];next.seoStrategyReports.unshift(report);next.seoStrategyReports=next.seoStrategyReports.slice(0,20);next.activity.unshift({message:'Built evidence-based six-part SEO strategy report for '+audit.target,at:report.createdAt});await saveState(next);res.json({ok:true,report});
 });
 
-app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
+app.post('/api/seo/agent/build-growth-plan',requireAuth,requireDepartmentLevel('seo',2), limited('seo-growth-plan-v2',12,60*60*1000),aiDailyBudget,async(req,res)=>{
   const requestStartedAt=Date.now();
   const requestTrace=crypto.randomUUID();
   let requestStage='initializing';
@@ -2536,7 +2556,7 @@ app.get('/api/seo/growth-plan',requireAuth,(req,res)=>{
 app.get('/api/seo/audits',requireAuth,(req,res)=>{
   res.json({ok:true,audits:(state.seoAudits||[]).slice(0,20)});
 });
-app.post('/api/seo/audit',requireAuth,limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
+app.post('/api/seo/audit',requireAuth,requireDepartmentLevel('seo',1), limited('technical-seo-audit',3,60*60*1000),async(req,res)=>{
   const target=String(req.body?.url||'').trim().slice(0,2048);
   if(!target)return res.status(400).json({error:'Enter a website URL to audit.'});
   try{
@@ -2554,7 +2574,7 @@ app.post('/api/seo/audit',requireAuth,limited('technical-seo-audit',3,60*60*1000
   }
 });
 
-app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60*60*1000),aiDailyBudget,async(req,res)=>{
+app.post('/api/agent/tasks/:id/plan',requireAuth,requireDepartmentLevel('revenue',2), limited('agent-task-plan',10,60*60*1000),aiDailyBudget,async(req,res)=>{
   const task=(state.agentTasks||[]).find(x=>x.id===req.params.id);
   if(!task)return res.status(404).json({error:'Agent task not found.'});
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI planning is not configured. Check OPENAI_API_KEY and OPENAI_MODEL.'});
@@ -2576,7 +2596,7 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
     res.json({ok:true,task:saved});
   }catch(error){console.error('Agent task planning failed:',error.message);res.status(502).json({error:'Could not create the task plan. Check AI configuration and Render logs.'});}
 });
-app.post('/api/agent/tasks/:id/execute',requireAuth,limited('agent-task-execute',10,60*60*1000),async(req,res)=>{
+app.post('/api/agent/tasks/:id/execute',requireAuth,requireDepartmentLevel('revenue',3), limited('agent-task-execute',10,60*60*1000),async(req,res)=>{
   const current=(state.agentTasks||[]).find(x=>x.id===req.params.id);
   if(!current)return res.status(404).json({error:'Agent task not found.'});
   const requestedIndexUpgrade=req.body?.upgradeToVerifiedBaseline===true;
@@ -2917,7 +2937,7 @@ app.post('/api/automation/run', requireAuth, limited('automation', 5, 60 * 60 * 
 });
 
 
-app.post('/api/optimization/analyze', requireAuth, limited('optimization', 3, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
+app.post('/api/optimization/analyze', requireAuth, requireDepartmentLevel('revenue',2), limited('optimization', 3, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
   if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) {
     return res.status(503).json({ error: 'AI is not configured. Check OPENAI_API_KEY and OPENAI_MODEL in Render.' });
   }
@@ -3014,7 +3034,7 @@ app.post('/api/optimization/analyze', requireAuth, limited('optimization', 3, 60
 });
 
 
-app.post('/api/email/washburn-seo-proposal', requireAuth, limited('proposal-email', 3, 60 * 60 * 1000), async (req, res) => {
+app.post('/api/email/washburn-seo-proposal', requireAuth, requireDepartmentLevel('email',1), limited('proposal-email', 3, 60 * 60 * 1000), async (req, res) => {
   const recipient = 'info@hayspear.com';
   if (req.body?.confirm !== true) return res.status(400).json({ error: 'Explicit send confirmation is required.' });
   if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return res.status(503).json({ error: 'Email is not configured. Verify RESEND_API_KEY and EMAIL_FROM in Render.' });
