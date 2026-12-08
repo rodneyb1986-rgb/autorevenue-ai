@@ -7,7 +7,7 @@ async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...hea
 function showLogin(){$('#login-screen').classList.remove('hidden');$('#app').classList.add('hidden')}
 function showApp(){$('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden')}
 function logoutLocal(){token='';sessionStorage.removeItem(KEY);showLogin()}
-async function loadState(){state=await api('/api/state');state.settings=state.settings||{};render();await checkSystem();await verifyCheckoutReturn()}
+async function loadState(){state=await api('/api/state');state.settings=state.settings||{};render();await checkSystem();await verifyCheckoutReturn();await loadAgentRuns()}
 async function verifyCheckoutReturn(){
  const url=new URL(window.location.href),checkout=url.searchParams.get('checkout');
  if(!checkout)return;
@@ -900,3 +900,36 @@ async function sendAgentChatFeedback(rating) {
 }
 if ($('#agent-chat-helpful')) $('#agent-chat-helpful').addEventListener('click', () => sendAgentChatFeedback('helpful'));
 if ($('#agent-chat-not-helpful')) $('#agent-chat-not-helpful').addEventListener('click', () => sendAgentChatFeedback('not_helpful'));
+
+
+function renderSpecialistRun(run){
+ const target=$('#agent-result-'+run.department);
+ if(!target)return;
+ const output=run.output||{};
+ target.innerHTML='<div class="agent-run-card"><div class="agent-run-meta">'+esc(run.status||'Draft ready')+' · '+esc(new Date(run.createdAt).toLocaleString())+'</div><h4>'+esc(output.title||run.label||'Agent result')+'</h4><p>'+esc(output.summary||'')+'</p>'+(output.deliverables||[]).map(item=>'<div class="agent-run-deliverable"><strong>'+esc(item.title)+'</strong><small>'+esc(item.format)+'</small><pre>'+esc(item.body)+'</pre></div>').join('')+'<h5>Next actions</h5><ul>'+(output.nextActions||[]).map(item=>'<li><strong>'+esc(item.action)+'</strong> — '+esc(item.reason)+'<br><small>Success check: '+esc(item.successMetric)+'</small></li>').join('')+'</ul>'+(output.assumptions?.length?'<p><strong>Assumptions:</strong> '+output.assumptions.map(esc).join(' · ')+'</p>':'')+(output.limitations?.length?'<p class="muted"><strong>Limitations:</strong> '+output.limitations.map(esc).join(' · ')+'</p>':'')+'</div>';
+}
+async function loadAgentRuns(){
+ const history=$('#agent-run-history');
+ try{
+  const data=await api('/api/agents/runs');
+  const runs=data.runs||[];
+  if(history)history.innerHTML=runs.length?runs.slice(0,20).map(run=>'<div class="record"><div><strong>'+esc(run.label||run.department)+'</strong><p>'+esc(run.goal||'')+'</p><small>'+esc(run.status||'')+' · '+esc(new Date(run.createdAt).toLocaleString())+'</small></div></div>').join(''):'<div class="empty">No specialist runs yet.</div>';
+  for(const run of runs.slice(0,20))renderSpecialistRun(run);
+ }catch(error){if(history)history.innerHTML='<div class="empty">'+esc(error.message)+'</div>';}
+}
+async function runSpecialistAgent(department,button){
+ const goal=$('#agent-studio-goal')?.value.trim()||'';
+ const target=$('#agent-result-'+department);
+ if(!goal){if(target)target.textContent='Enter a goal above before running an agent.';return;}
+ const prior=button?.textContent||'Run agent';
+ if(button){button.disabled=true;button.textContent='Working…';}
+ if(target)target.textContent='Reviewing saved workspace evidence and preparing drafts…';
+ try{
+  const data=await api('/api/agents/'+encodeURIComponent(department)+'/run',{method:'POST',body:JSON.stringify({goal})});
+  renderSpecialistRun(data.run);
+  await loadAgentRuns();
+ }catch(error){if(target)target.textContent=error.message;}
+ finally{if(button){button.disabled=false;button.textContent=prior;}}
+}
+$$('[data-agent-run]').forEach(button=>button.addEventListener('click',()=>runSpecialistAgent(button.dataset.agentRun,button)));
+if($('#agent-runs-refresh'))$('#agent-runs-refresh').addEventListener('click',loadAgentRuns);
