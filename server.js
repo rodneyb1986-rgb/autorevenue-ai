@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const Stripe = require('stripe');
 const { isStripeTestKey } = require('./lib/stripe-mode');
+const { departmentPermission, masterAutomationEnabled } = require('./lib/agent-permissions');
 const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
@@ -404,7 +405,7 @@ async function requireAuth(req, res, next) {
 
 function requireMasterAutomation(req,res,next) {
   const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
-  if(config.masterEnabled===false) return res.status(403).json({error:'Automation is paused by the master automation switch.'});
+  if(!masterAutomationEnabled(config)) return res.status(403).json({error:'Automation is paused by the master automation switch.'});
   next();
 }
 function requireDepartmentLevel(department, minimumLevel) {
@@ -2810,7 +2811,9 @@ app.post('/api/automation/run-cycle', requireAuth, requireMasterAutomation, limi
       ? await prepareHighestPriorityTaskPlan(state.agentTasks||[]).catch(error=>{console.error('Agent task planning failed:',error.message);return {prepared:false,reason:'planning_error'};})
       : {prepared:false,reason:'revenue_intelligence_below_level_2'};
     run.taskPlanning=planning;
-    const execution=await executeSafeInternalTaskPlan().catch(error=>{console.error('Safe internal task execution failed:',error.message);return {executed:false,reason:'execution_error'};});
+    const execution=departmentPermission(automationConfig,'revenue',3).allowed
+      ? await executeSafeInternalTaskPlan().catch(error=>{console.error('Safe internal task execution failed:',error.message);return {executed:false,reason:'execution_error'};})
+      : {executed:false,reason:'revenue_intelligence_below_level_3'};
     run.taskExecution=execution;
     const finalState=structuredClone(state);
     finalState.automationRuns=[run,...(finalState.automationRuns||[])].slice(0,50);
