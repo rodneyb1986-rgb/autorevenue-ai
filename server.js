@@ -118,12 +118,11 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   }
 });
 app.use(express.json({ limit: '1mb' }));
-// Collapse legacy URLs containing an invisible word-joiner before static-file lookup.
-// Google has discovered these malformed variants; redirect them to the clean canonical page.
+const { normalizeInvisiblePath } = require('./lib/seo-url-normalization');
+// Redirect legacy URLs containing an invisible word-joiner before static-file lookup.
 app.use((req, res, next) => {
-  const originalUrl = req.originalUrl || req.url || '/';
-  const normalizedUrl = originalUrl.replace(/(?:%E2%81%A0|\u2060)/gi, '');
-  if (normalizedUrl !== originalUrl) return res.redirect(301, normalizedUrl);
+  const normalizedUrl = normalizeInvisiblePath(req.originalUrl || req.url || '/');
+  if (normalizedUrl) return res.redirect(301, normalizedUrl);
   next();
 });
 app.use(express.static(PUBLIC, { index: false }));
