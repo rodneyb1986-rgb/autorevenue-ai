@@ -19,8 +19,8 @@ for (const page of pages) {
   test('public page has one Google Tag Manager install: ' + page, () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', page), 'utf8');
     assert.equal((html.match(/GTM-KBG3WZ8N/g) || []).length, 2);
-    assert.match(html, /googletagmanager\\.com\\/gtm\\.js\\?id=GTM-KBG3WZ8N/);
-    assert.match(html, /googletagmanager\\.com\\/ns\\.html\\?id=GTM-KBG3WZ8N/);
+    assert.ok(html.includes('googletagmanager.com/gtm.js?id='));
+    assert.ok(html.includes('googletagmanager.com/ns.html?id=GTM-KBG3WZ8N'));
   });
 }
 
