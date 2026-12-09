@@ -9,7 +9,7 @@ test('redirects encoded word-joiner variants to the clean path', () => {
 });
 
 test('redirects literal word-joiner variants to the clean path', () => {
-  assert.equal(normalizeInvisiblePath('/monthly-seo-management.html\\u2060'), '/monthly-seo-management.html');
+  assert.equal(normalizeInvisiblePath('/monthly-seo-management.html' + String.fromCharCode(0x2060)), '/monthly-seo-management.html');
 });
 
 test('preserves query parameters while normalizing the path', () => {
