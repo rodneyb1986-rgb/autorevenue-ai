@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate, hasAllTargetsInResult, TARGETS } = require('../lib/seo-auto-publisher');
+const { patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate, hasAllTargetsInResult, extractAutoSeoContent, wordSimilarity, hasDuplicateContent, TARGETS } = require('../lib/seo-auto-publisher');
 const html = '<html><head><title>Old title</title><meta name="description" content="Old description"><link rel="canonical" href="https://autorevenueai.com/"></head><body><h1>Keep body</h1></body></html>';
 const valid = { SEO_AUTO_PUBLISH_METADATA:'true', SEO_GITHUB_REPOSITORY:'rodneyb1986-rgb/autorevenue-ai', SEO_GITHUB_BRANCH:'main', RENDER_GIT_BRANCH:'main', RENDER_SERVICE_ID:'srv-dbuhog4ipgvc738vd7dg', IS_PULL_REQUEST:'false', SEO_GITHUB_TOKEN:'test-token' };
 
@@ -52,4 +52,26 @@ test('weekly cooldown is bypassed until every currently configured page has been
  assert.equal(hasAllTargetsInResult(oldTargets,[...TARGETS,{path:'public/new.html'}]),false);
  assert.equal(hasAllTargetsInResult([...oldTargets,...TARGETS.slice(2).map(x=>({path:x.path}))],TARGETS),true);
  assert.equal(hasAllTargetsInResult('not-json',TARGETS),false);
+});
+
+const autoSection = text => '<!-- AUTO-SEO-CONTENT:START --><section><h2>Helpful information</h2><p>' + text + '</p></section><!-- AUTO-SEO-CONTENT:END -->';
+test('extracts only the marked automatic SEO content region',()=>{
+ assert.equal(extractAutoSeoContent('<h1>Page body</h1>'+autoSection('Unique helpful guidance for customers.')+'<footer>Footer</footer>'),'Helpful information Unique helpful guidance for customers.');
+});
+test('blocks exact and substantially similar recently published content',()=>{
+ const previous=autoSection('A clear guide explains how keyword research helps small businesses identify relevant search terms and organize useful website content.');
+ const exact=autoSection('A clear guide explains how keyword research helps small businesses identify relevant search terms and organize useful website content.');
+ const similar=autoSection('A clear guide explains how keyword research helps small businesses identify relevant search terms and organize useful website content for their website.');
+ assert.equal(hasDuplicateContent(exact,[previous]),true);
+ assert.equal(hasDuplicateContent(similar,[previous]),true);
+});
+test('allows genuinely different content and ignores pages without the marked section',()=>{
+ const previous=autoSection('A clear guide explains how keyword research helps small businesses identify relevant search terms and organize useful website content.');
+ const different=autoSection('Product photography, accessible image descriptions, and compressed image files can improve page usability and load performance.');
+ assert.equal(hasDuplicateContent(different,[previous]),false);
+ assert.equal(hasDuplicateContent('<main>No automatic content region</main>',[previous]),false);
+});
+test('content similarity uses normalized word overlap',()=>{
+ assert.ok(wordSimilarity('Keyword research helps small businesses','Keyword research helps growing small businesses')>0.5);
+ assert.equal(wordSimilarity('apples oranges','volcano bicycles'),0);
 });
