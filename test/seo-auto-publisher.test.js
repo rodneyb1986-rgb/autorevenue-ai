@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate, hasAllTargetsInResult, extractAutoSeoContent, wordSimilarity, hasDuplicateContent, TARGETS } = require('../lib/seo-auto-publisher');
+const { serializeAutoRunResult, patchMetadata, patchPage, validateProductionConfig, parseAiMetadata, parseAiPageUpdate, hasAllTargetsInResult, extractAutoSeoContent, wordSimilarity, hasDuplicateContent, TARGETS } = require('../lib/seo-auto-publisher');
 const html = '<html><head><title>Old title</title><meta name="description" content="Old description"><link rel="canonical" href="https://autorevenueai.com/"></head><body><h1>Keep body</h1></body></html>';
 const valid = { SEO_AUTO_PUBLISH_METADATA:'true', SEO_GITHUB_REPOSITORY:'rodneyb1986-rgb/autorevenue-ai', SEO_GITHUB_BRANCH:'main', RENDER_GIT_BRANCH:'main', RENDER_SERVICE_ID:'srv-dbuhog4ipgvc738vd7dg', IS_PULL_REQUEST:'false', SEO_GITHUB_TOKEN:'test-token' };
 
@@ -74,4 +74,12 @@ test('allows genuinely different content and ignores pages without the marked se
 test('content similarity uses normalized word overlap',()=>{
  assert.ok(wordSimilarity('Keyword research helps small businesses','Keyword research helps growing small businesses')>0.5);
  assert.equal(wordSimilarity('apples oranges','volcano bicycles'),0);
+});
+
+test('serializes auto-run result arrays as valid JSONB parameter strings',()=>{
+ const results=[{path:'public/index.html',changed:true},{path:'public/seo-services.html',changed:false}];
+ const serialized=serializeAutoRunResult(results);
+ assert.equal(typeof serialized,'string');
+ assert.deepEqual(JSON.parse(serialized),results);
+ assert.equal(serialized.startsWith('['),true);
 });
