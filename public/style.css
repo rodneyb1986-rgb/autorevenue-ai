@@ -460,3 +460,17 @@ html,body{max-width:100%;overflow-x:hidden}
 .agent-run-deliverable pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font:inherit;font-size:12px;margin:8px 0}
 .agent-run-card ul{padding-left:20px}
 .agent-run-card li{margin:7px 0}
+
+/* System Logs */
+.log-filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin:12px 0 18px}
+.log-filters label{margin:0}
+.log-entry{border:1px solid #263852;border-radius:10px;background:#0c1728;overflow:hidden}
+.log-entry summary{display:grid;grid-template-columns:72px 105px minmax(160px,1fr) minmax(130px,auto);gap:10px;align-items:center;padding:12px;cursor:pointer;list-style:none}
+.log-entry summary::-webkit-details-marker{display:none}
+.log-level{font-size:9px;font-weight:850;letter-spacing:.7px;padding:4px 7px;border-radius:5px;background:#243650;color:#b8c7dc;text-align:center}
+.log-level.error{background:#48232c;color:#fda4af}.log-level.warning{background:#49391e;color:#fcd34d}.log-level.success{background:#173c32;color:#86efac}
+.log-source{font-size:10px;color:#8da6c5}.log-message{font-size:11px;overflow-wrap:anywhere}.log-entry time{font-size:10px;color:var(--muted);text-align:right}
+.log-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#080f1c;border-top:1px solid var(--line);padding:14px;margin:0;color:#b8c7dc;font-size:10px}
+.log-latest{font-size:14px!important;line-height:1.3;overflow-wrap:anywhere}
+@media(max-width:900px){.log-filters{grid-template-columns:1fr 1fr}.log-entry summary{grid-template-columns:65px 1fr}.log-message{grid-column:1/-1}.log-entry time{text-align:left;grid-column:1/-1}}
+@media(max-width:740px){.log-metrics{grid-template-columns:1fr 1fr}.log-filters{grid-template-columns:1fr}.panel-head:has(#logs-refresh){align-items:flex-start;flex-direction:column}.log-entry summary{gap:6px}}
