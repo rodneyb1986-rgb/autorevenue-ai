@@ -10,6 +10,7 @@ const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
+const { SITE: SEO_ARTICLE_SITE, REPOSITORY: SEO_ARTICLE_REPOSITORY, validateArticle, contentHash, updateSitemap, publishArticle } = require('./lib/seo-article-workflow');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -236,6 +237,8 @@ async function initStorage() {
     await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_system_logs_created_idx ON autorevenue_ai_system_logs(created_at DESC)');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_auto_runs (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('running','completed','failed')), started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, result jsonb, error_message text)");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_article_drafts (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('ready_for_approval','publishing','published','rejected','blocked','verification_failed')), slug text NOT NULL, title text NOT NULL, target_query text NOT NULL, content_hash text NOT NULL, article jsonb NOT NULL, validation jsonb NOT NULL DEFAULT '{}'::jsonb, approved_at timestamptz, published_url text, commit_sha text, verification jsonb, error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_article_drafts_created_idx ON autorevenue_ai_seo_article_drafts(created_at DESC)');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
@@ -1675,6 +1678,93 @@ async function runAutoSeoMetadataIfDue(trigger='interval') {
     return { ok:false, error:error.message };
   } finally { autoSeoMetadataCycleRunning = false; }
 }
+
+app.get('/api/seo/articles/drafts',requireAuth,async(req,res)=>{
+ if(!pool)return res.status(503).json({error:'Article drafts require persistent PostgreSQL storage.'});
+ try{const rows=await pool.query("SELECT id,status,slug,title,target_query,content_hash,validation,published_url,commit_sha,verification,error_message,created_at,updated_at FROM autorevenue_ai_seo_article_drafts ORDER BY created_at DESC LIMIT 30");res.set('Cache-Control','no-store').json({ok:true,drafts:rows.rows});}
+ catch(error){res.status(500).json({error:'Could not load SEO article drafts.'});}
+});
+app.post('/api/seo/articles/drafts',requireAuth,limited('seo-article-draft',2,60*60*1000),aiDailyBudget,async(req,res)=>{
+ if(!pool)return res.status(503).json({error:'Article drafts require persistent PostgreSQL storage.'});
+ if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'OpenAI is not configured.'});
+ try{
+  const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{const p=String(x.siteUrl||'');return(p.startsWith('sc-domain:')?p.slice(10):new URL(p).hostname).toLowerCase().replace(/^www\./,'')==='autorevenueai.com';}catch{return false;}});
+  if(!gsc||!Array.isArray(gsc.queryRows)||!gsc.queryRows.length)return res.status(409).json({error:'No saved Search Console query evidence is available. Refresh Search Console before generating an article.'});
+  const audit=(state.seoAudits||[]).find(x=>String(x.target||'').startsWith(SEO_ARTICLE_SITE));
+  let pages=(audit?.pages||[]).filter(p=>p.status===200).slice(0,35);
+  if(!pages.length){const fresh=await crawlWebsite(SEO_ARTICLE_SITE);pages=(fresh.pages||[]).filter(p=>p.status===200).slice(0,35);}
+  const sitemapResponse=await fetch(SEO_ARTICLE_SITE+'/sitemap.xml',{headers:{'User-Agent':'AutoRevenueAI-SEO/1.0'}});
+  if(!sitemapResponse.ok)throw new Error('Could not read the live sitemap; article generation is paused.');
+  const sitemapText=await sitemapResponse.text();
+  const urls=[...sitemapText.matchAll(/<loc>(https?:\/\/[^<]+)<\/loc>/gi)].map(x=>x[1]).filter(u=>new URL(u).hostname==='autorevenueai.com').slice(0,60);
+  const existing=[];
+  for(const url of [...new Set(urls)]){try{const response=await fetch(url,{headers:{'User-Agent':'AutoRevenueAI-SEO/1.0'},signal:AbortSignal.timeout(7000)});if(!response.ok)continue;const html=await response.text();existing.push({url,title:(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||'',html:html.slice(0,25000)});}catch{}}
+  const queryEvidence=gsc.queryRows.slice(0,80).map(x=>({query:String(x.query||'').slice(0,140),clicks:Number(x.clicks)||0,impressions:Number(x.impressions)||0,ctr:Number(x.ctr)||0,position:Number(x.position||x.averagePosition)||0}));
+  const pageEvidence=pages.map(p=>({url:p.url,title:p.title,h1:p.h1,canonical:p.canonical,description:p.metaDescription}));
+  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000});
+  const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},max_completion_tokens:6500,messages:[
+   {role:'system',content:'You are a careful SEO content researcher and editor. Use only supplied site and Search Console evidence to choose one distinct, useful article opportunity. Do not invent search volume, rankings, statistics, citations, customer results, prices, capabilities, guarantees, or policies. Do not write generic filler or repeat existing pages. Return JSON only.'},
+   {role:'user',content:'Create one complete article draft for https://autorevenueai.com. Choose a target query only when supported by the observed Search Console query data. Avoid all current sitemap topics and existing page content below. The article must be genuinely useful, at least 450 words, practical, specific, accurate, and readable. Use plain semantic HTML body markup only in bodyHtml, with exactly one H1 matching title, logical H2/H3 headings, paragraphs, and lists where useful. Do not include scripts, event handlers, forms, embedded widgets, external citations or fabricated sources. Include only claims supported by the supplied existing website content; otherwise phrase advice as general guidance. Return exactly {slug,title,description,targetQuery,bodyHtml,sources:[]} where sources must be an empty array unless a supplied source URL directly supports a factual claim. Search Console evidence: '+JSON.stringify(queryEvidence)+'\nExisting pages: '+JSON.stringify(pageEvidence)+'\nExisting sitemap URLs: '+JSON.stringify(urls)+'\nExisting page text samples (do not repeat): '+JSON.stringify(existing.map(x=>({url:x.url,title:x.title,text:x.html.replace(/<[^>]*>/g,' ').replace(/\\s+/g,' ').slice(0,1800)})))}
+  ]});
+  await recordAIUsage(completion,'SEO article draft generation');
+  const raw=JSON.parse(String(completion.choices?.[0]?.message?.content||''));
+  const slug=require('./lib/seo-article-workflow').safeSlug(raw.slug);
+  const title=String(raw.title||'').trim(),description=String(raw.description||'').trim(),targetQuery=String(raw.targetQuery||'').trim();
+  const body=String(raw.bodyHtml||'');
+  if(/<html\b|<head\b|<body\b|<script\b|\son[a-z]+\s*=|javascript:/i.test(body))throw new Error('AI article body contains unsupported document or active HTML.');
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title.replace(/[&<>"]/g,'')+'</title><meta name="description" content="'+description.replace(/["&<>]/g,'')+'"><link rel="canonical" href="'+SEO_ARTICLE_SITE+'/articles/'+slug+'.html"><meta name="robots" content="index,follow"></head><body><main><article>'+body+'</article></main></body></html>';
+  const article={slug,title,description,targetQuery,html,sources:Array.isArray(raw.sources)?raw.sources:[]};
+  const validated=validateArticle(article,existing);
+  const hash=contentHash(validated),id=crypto.randomUUID();
+  const validation={passed:true,wordCount:validated.wordCount,duplicatePagesChecked:existing.length,sitemapUrlsChecked:urls.length,searchConsoleRange:{startDate:gsc.startDate,endDate:gsc.endDate},targetQueryObserved:queryEvidence.some(x=>x.query.toLowerCase()===targetQuery.toLowerCase()),sourceCount:validated.sources.length};
+  if(!validation.targetQueryObserved)throw new Error('Proposed target query does not exactly match an observed Search Console query. Draft not saved.');
+  await pool.query("INSERT INTO autorevenue_ai_seo_article_drafts (id,status,slug,title,target_query,content_hash,article,validation) VALUES ($1,'ready_for_approval',$2,$3,$4,$5,$6,$7)",[id,validated.slug,validated.title,validated.targetQuery,hash,validated,validation]);
+  res.status(201).json({ok:true,draft:{id,status:'ready_for_approval',slug:validated.slug,title:validated.title,targetQuery:validated.targetQuery,contentHash:hash,validation,article:validated}});
+ }catch(error){console.error('SEO article draft generation failed:',error.message);res.status(422).json({error:String(error.message||'Article draft generation failed').slice(0,400)});}
+});
+app.post('/api/seo/articles/drafts/:id/reject',requireAuth,limited('seo-article-reject',20,60*60*1000),async(req,res)=>{
+ if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
+ const result=await pool.query("UPDATE autorevenue_ai_seo_article_drafts SET status='rejected',updated_at=now() WHERE id=$1 AND status='ready_for_approval' RETURNING id,status",[req.params.id]);
+ if(!result.rowCount)return res.status(409).json({error:'Draft is missing or no longer awaiting approval.'});
+ res.json({ok:true,draft:result.rows[0]});
+});
+app.post('/api/seo/articles/drafts/:id/publish',requireAuth,limited('seo-article-publish',3,60*60*1000),async(req,res)=>{
+ if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
+ const serviceId=String(process.env.RENDER_SERVICE_ID||'').trim(),branch=String(process.env.RENDER_GIT_BRANCH||'').trim();
+ if(serviceId!=='srv-dc2u0iivcj2c73adoblg'||branch!=='autorevenue-ai-2-0-test'||String(process.env.SEO_ARTICLE_PUBLISH_ENABLED||'').toLowerCase()!=='true')return res.status(403).json({error:'Article publishing is locked to the isolated AutoRevenue AI test service. Production publishing is disabled.'});
+ if(String(process.env.SEO_ARTICLE_GITHUB_BRANCH||'').trim()!==branch||!process.env.SEO_GITHUB_TOKEN)return res.status(503).json({error:'Configure SEO_ARTICLE_GITHUB_BRANCH to the test branch and SEO_GITHUB_TOKEN on the test service.'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const found=await client.query("SELECT * FROM autorevenue_ai_seo_article_drafts WHERE id=$1 FOR UPDATE",[req.params.id]);
+  const row=found.rows[0];if(!row||row.status!=='ready_for_approval'){await client.query('ROLLBACK');return res.status(409).json({error:'Draft is missing or not ready for approval.'});}
+  const article=row.article,hash=contentHash(article);if(hash!==row.content_hash){await client.query("UPDATE autorevenue_ai_seo_article_drafts SET status='blocked',error_message='Content hash mismatch; approval invalidated.',updated_at=now() WHERE id=$1",[row.id]);await client.query('COMMIT');return res.status(409).json({error:'Draft changed after review; approval invalidated.'});}
+  const validated=validateArticle(article,[]);
+  const sitemapResponse=await fetch(SEO_ARTICLE_SITE+'/sitemap.xml',{headers:{'User-Agent':'AutoRevenueAI-SEO/1.0'}});
+  if(!sitemapResponse.ok)throw new Error('Could not read current sitemap before publication.');
+  const sitemap=updateSitemap(await sitemapResponse.text(),validated.canonical);
+  await client.query("UPDATE autorevenue_ai_seo_article_drafts SET status='publishing',approved_at=now(),updated_at=now() WHERE id=$1",[row.id]);
+  await client.query('COMMIT');
+  const published=await publishArticle({article:{...validated,sitemap},config:{repository:SEO_ARTICLE_REPOSITORY,branch,token:process.env.SEO_GITHUB_TOKEN}});
+  await pool.query("UPDATE autorevenue_ai_seo_article_drafts SET status='published',published_url=$2,commit_sha=$3,updated_at=now() WHERE id=$1",[row.id,published.url,published.commitSha]);
+  res.json({ok:true,published:{...published,verificationPending:true}});
+ }catch(error){await client.query('ROLLBACK').catch(()=>{});await pool.query("UPDATE autorevenue_ai_seo_article_drafts SET status='verification_failed',error_message=$2,updated_at=now() WHERE id=$1 AND status='publishing'",[req.params.id,String(error.message||'Publish failed').slice(0,400)]).catch(()=>{});res.status(502).json({error:'Article publication failed: '+String(error.message||'unknown error').slice(0,300)});}
+ finally{client.release();}
+});
+app.post('/api/seo/articles/drafts/:id/verify',requireAuth,limited('seo-article-verify',10,60*60*1000),async(req,res)=>{
+ if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
+ const found=await pool.query("SELECT id,status,published_url FROM autorevenue_ai_seo_article_drafts WHERE id=$1",[req.params.id]);const row=found.rows[0];
+ if(!row||!row.published_url)return res.status(404).json({error:'Published article record not found.'});
+ try{
+  const response=await fetch(row.published_url,{headers:{'User-Agent':'AutoRevenueAI-SEO-Verify/1.0'},redirect:'follow',signal:AbortSignal.timeout(12000)});const html=await response.text();
+  const sitemapResponse=await fetch(SEO_ARTICLE_SITE+'/sitemap.xml',{headers:{'User-Agent':'AutoRevenueAI-SEO-Verify/1.0'},signal:AbortSignal.timeout(10000)});const sitemap=await sitemapResponse.text();
+  const checks={http200:response.status===200,canonical:html.includes('<link rel="canonical" href="'+row.published_url+'">'),indexable:!/<meta[^>]+name=["']robots["'][^>]+noindex/i.test(html),hasTitle:/<title\b[^>]*>[^<]+<\/title>/i.test(html),hasOneH1:[...html.matchAll(/<h1\b/gi)].length===1,sitemapIncluded:sitemap.includes('<loc>'+row.published_url+'</loc>')};
+  const ok=Object.values(checks).every(Boolean);
+  await pool.query("UPDATE autorevenue_ai_seo_article_drafts SET status=$2,verification=$3,updated_at=now(),error_message=$4 WHERE id=$1",[row.id,ok?'published':'verification_failed',checks,ok?null:'One or more live verification checks failed.']);
+  res.json({ok,checks,url:row.published_url});
+ }catch(error){res.status(502).json({error:'Live verification could not complete: '+String(error.message||'unknown error').slice(0,250)});}
+});
+
 app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
   let configReady = false, reason = null;
   try { validateProductionConfig(process.env); configReady = Boolean(pool && storageReady && process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL); }
