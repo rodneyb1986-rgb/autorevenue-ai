@@ -1546,9 +1546,9 @@ app.post('/api/seo/articles/drafts/:id/reject',requireAuth,limited('seo-article-
 });
 app.post('/api/seo/articles/drafts/:id/publish',requireAuth,limited('seo-article-publish',3,60*60*1000),async(req,res)=>{
  if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
- const serviceId=String(process.env.RENDER_SERVICE_ID||'').trim(),branch=String(process.env.RENDER_GIT_BRANCH||'').trim();
+ const serviceId=String(process.env.RENDER_SERVICE_ID||'').trim(),branch=String(process.env.SEO_ARTICLE_GITHUB_BRANCH||'').trim();
  if(serviceId!=='srv-dc2u0iivcj2c73adoblg'||branch!=='autorevenue-ai-2.0-test'||String(process.env.SEO_ARTICLE_PUBLISH_ENABLED||'').toLowerCase()!=='true')return res.status(403).json({error:'Article publishing is locked to the isolated AutoRevenue AI test service. Production publishing is disabled.'});
- if(String(process.env.SEO_ARTICLE_GITHUB_BRANCH||'').trim()!==branch||!process.env.SEO_GITHUB_TOKEN)return res.status(503).json({error:'Configure SEO_ARTICLE_GITHUB_BRANCH to the test branch and SEO_GITHUB_TOKEN on the test service.'});
+ if(branch!=='autorevenue-ai-2.0-test'||!process.env.SEO_GITHUB_TOKEN)return res.status(503).json({error:'Configure SEO_ARTICLE_GITHUB_BRANCH to the test branch and SEO_GITHUB_TOKEN on the test service.'});
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
@@ -1586,7 +1586,7 @@ app.get('/api/admin/seo/self-site/status', requireAuth, async (req, res) => {
   const checks = {
     repositoryConfigured: process.env.SEO_GITHUB_REPOSITORY === 'rodneyb1986-rgb/autorevenue-ai',
     configuredBranchCorrect: process.env.SEO_GITHUB_BRANCH === 'autorevenue-ai-2.0-test',
-    deployedBranchCorrect: process.env.RENDER_GIT_BRANCH === 'autorevenue-ai-2.0-test',
+    deployedBranchCorrect: process.env.SEO_ARTICLE_GITHUB_BRANCH === 'autorevenue-ai-2.0-test',
     testServiceDetected: String(process.env.RENDER_SERVICE_NAME || '').toLowerCase().includes('test') || String(process.env.APP_BASE_URL || '').toLowerCase().includes('2-0-test'),
     githubTokenConfigured: Boolean(String(process.env.SEO_GITHUB_TOKEN || '').trim()),
     persistentAuditStorage: Boolean(pool)
