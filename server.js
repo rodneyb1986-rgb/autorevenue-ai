@@ -35,6 +35,37 @@ app.disable('x-powered-by');
 // resolves the actual client address without trusting user-supplied leftmost XFF values.
 app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false }));
+
+// Private operational request log. Bodies, query strings, credentials and client IPs are never recorded.
+const recentSystemLogs = [];
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/') || req.path === '/api/health') return next();
+  const startedAt = Date.now();
+  res.once('finish', () => {
+    const statusCode = res.statusCode;
+    const level = statusCode >= 500 ? 'error' : statusCode >= 400 ? 'warning' : 'info';
+    const pathOnly = String(req.path || '/')
+      .replace(/\/(?:[a-f0-9]{32,}|[0-9a-f-]{36})(?=\/|$)/gi, '/:redacted')
+      .slice(0, 300);
+    const createdAt = new Date().toISOString();
+    const entry = {
+      level, source: 'http', event: 'http.request',
+      message: req.method + ' ' + pathOnly + ' → ' + statusCode,
+      details: { method: req.method, path: pathOnly, statusCode, durationMs: Date.now() - startedAt },
+      created_at: createdAt
+    };
+    recentSystemLogs.unshift(entry);
+    if (recentSystemLogs.length > 500) recentSystemLogs.length = 500;
+    if (pool) {
+      pool.query(
+        'INSERT INTO autorevenue_ai_system_logs (level, source, event, message, details, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+        [entry.level, entry.source, entry.event, entry.message, JSON.stringify(entry.details), entry.created_at]
+      ).catch(error => console.error('System log persistence failed:', error.message));
+    }
+  });
+  next();
+});
+
 // Stripe webhooks require the unmodified request body for signature verification.
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   let claimedEventId = null;
@@ -201,6 +232,8 @@ async function initStorage() {
     pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_state (id integer PRIMARY KEY CHECK (id = 1), payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_system_logs (id bigserial PRIMARY KEY, level text NOT NULL, source text NOT NULL, event text NOT NULL, message text NOT NULL, details jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_system_logs_created_idx ON autorevenue_ai_system_logs(created_at DESC)');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_auto_runs (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('running','completed','failed')), started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, result jsonb, error_message text)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
@@ -319,6 +352,30 @@ async function requireAuth(req, res, next) {
     req.sessionToken = token; next();
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
+
+
+app.get('/api/admin/logs', requireAuth, limited('admin-logs', 60, 60 * 1000), async (req, res) => {
+  const limit = Math.max(1, Math.min(1000, Number.parseInt(req.query.limit, 10) || 500));
+  const level = ['info', 'warning', 'error'].includes(String(req.query.level || '')) ? String(req.query.level) : null;
+  const search = String(req.query.search || '').slice(0, 200) || null;
+  try {
+    if (pool) {
+      const result = await pool.query(
+        "SELECT id, level, source, event, message, details, created_at FROM autorevenue_ai_system_logs WHERE ($1::text IS NULL OR level=$1) AND ($2::text IS NULL OR message ILIKE '%' || $2 || '%' OR event ILIKE '%' || $2 || '%') ORDER BY created_at DESC LIMIT $3",
+        [level, search, limit]
+      );
+      return res.set('Cache-Control', 'no-store').json({ ok: true, logs: result.rows, storage: 'postgres' });
+    }
+    const logs = recentSystemLogs.filter(item =>
+      (!level || item.level === level) &&
+      (!search || (item.message + ' ' + item.event).toLowerCase().includes(search.toLowerCase()))
+    ).slice(0, limit);
+    return res.set('Cache-Control', 'no-store').json({ ok: true, logs, storage: 'memory' });
+  } catch (error) {
+    console.error('System logs query failed:', error.message);
+    return res.status(503).json({ error: 'System logs are temporarily unavailable.' });
+  }
+});
 
 function normalizeCustomerEmail(value) { return String(value || '').trim().toLowerCase().slice(0, 254); }
 function sha256(value) { return crypto.createHash('sha256').update(String(value)).digest('hex'); }

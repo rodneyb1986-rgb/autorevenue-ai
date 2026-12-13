@@ -45,9 +45,42 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'AutoRevenue AI Search Intelligence',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='logs')refreshLogs();if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'AutoRevenue AI Search Intelligence',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',logs:'System Logs',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
+
+
+let serverLogs = [];
+function filteredSystemLogs(){
+ const query=($('#logs-search')?.value||'').trim().toLowerCase();
+ const severity=$('#logs-severity')?.value||'all';
+ return serverLogs.filter(item=>(severity==='all'||item.level===severity)&&(!query||String(item.message||'').toLowerCase().includes(query)||String(item.event||'').toLowerCase().includes(query)));
+}
+function renderSystemLogs(){
+ const rows=filteredSystemLogs();
+ $('#logs-total').textContent=serverLogs.length.toLocaleString();
+ $('#logs-errors').textContent=serverLogs.filter(x=>x.level==='error').length.toLocaleString();
+ $('#logs-warnings').textContent=serverLogs.filter(x=>x.level==='warning').length.toLocaleString();
+ $('#logs-latest').textContent=serverLogs[0]?.created_at?new Date(serverLogs[0].created_at).toLocaleString():'—';
+ $('#logs-status').textContent='Showing '+rows.length.toLocaleString()+' of '+serverLogs.length.toLocaleString()+' stored request events.';
+ $('#logs-list').innerHTML=rows.length?rows.map(x=>'<details class="log-entry"><summary><span class="log-level '+esc(x.level)+'">'+esc(String(x.level||'info').toUpperCase())+'</span><span class="log-source">'+esc(x.source||'http')+'</span><span class="log-message">'+esc(x.message||x.event||'Event')+'</span><time>'+esc(x.created_at?new Date(x.created_at).toLocaleString():'Timestamp unavailable')+'</time></summary><pre>'+esc(JSON.stringify(x.details||{},null,2))+'</pre></details>').join(''):'<div class="empty">No request events match these filters.</div>';
+}
+async function refreshLogs(){
+ const status=$('#logs-status'),button=$('#logs-refresh');if(button)button.disabled=true;
+ try{const data=await api('/api/admin/logs?limit=500');serverLogs=Array.isArray(data.logs)?data.logs:[];renderSystemLogs();}
+ catch(error){if(status)status.textContent='Could not load system logs: '+error.message;$('#logs-list').innerHTML='<div class="empty">System logs are unavailable until the request succeeds.</div>';}
+ finally{if(button)button.disabled=false;}
+}
+$('#logs-search')?.addEventListener('input',renderSystemLogs);
+$('#logs-severity')?.addEventListener('change',renderSystemLogs);
+$('#logs-refresh')?.addEventListener('click',refreshLogs);
+$('#logs-export')?.addEventListener('click',()=>{
+ const quote=value=>'"'+String(value??'').replace(/"/g,'""')+'"';
+ const rows=filteredSystemLogs();
+ const csv=[['timestamp','severity','source','message','details'],...rows.map(x=>[x.created_at||'',x.level||'',x.source||'',x.message||'',JSON.stringify(x.details||{})])].map(row=>row.map(quote).join(',')).join('\r\n');
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='autorevenue-system-logs.csv';a.click();URL.revokeObjectURL(url);
+});
 
 let seoSearchConsoleConfigured = false;
 async function loadSeoIntegrations(){
