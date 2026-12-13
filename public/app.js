@@ -45,7 +45,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='logs')refreshLogs();if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'AutoRevenue AI Search Intelligence',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',logs:'System Logs',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='logs')refreshLogs();if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();loadSeoArticleDrafts();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'AutoRevenue AI Search Intelligence',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',logs:'System Logs',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -80,6 +80,47 @@ $('#logs-export')?.addEventListener('click',()=>{
  const csv=[['timestamp','severity','source','message','details'],...rows.map(x=>[x.created_at||'',x.level||'',x.source||'',x.message||'',JSON.stringify(x.details||{})])].map(row=>row.map(quote).join(',')).join('\r\n');
  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
  a.href=url;a.download='autorevenue-system-logs.csv';a.click();URL.revokeObjectURL(url);
+});
+
+
+async function loadSeoArticleDrafts(){
+ const box=$('#seo-article-drafts');if(!box)return;
+ try{
+  const data=await api('/api/seo/articles/drafts');
+  const rows=data.drafts||[];
+  box.innerHTML=rows.length?rows.map(d=>{
+   const validation=d.validation||{},article=d.article||{};
+   const preview=String(article.html||'').replace(/<script\b[\s\S]*?<\/script>/gi,' ').replace(/<style\b[\s\S]*?<\/style>/gi,' ').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
+   const check=Object.entries(validation).map(([k,v])=>'<small>'+esc(k.replace(/[A-Z]/g,' x').replace(/_/g,' '))+': '+esc(typeof v==='object'?JSON.stringify(v):v)+'</small>').join(' · ');
+   return '<article class="record"><div><strong>'+esc(d.title||d.slug)+'</strong><p>Target query: '+esc(d.target_query||'—')+'</p><small>Status: '+esc(d.status)+' · '+esc(validation.wordCount||0)+' words · '+esc(d.created_at?new Date(d.created_at).toLocaleString():'')+'</small><p>'+esc(article.description||'')+'</p><details><summary>Review article preview and validation</summary><p>'+esc(preview.slice(0,12000))+'</p><small>URL: '+esc(d.published_url||('https://autorevenueai.com/articles/'+d.slug+'.html'))+'</small><p>'+check+'</p><small>Content hash: '+esc(d.content_hash||'')+'</small></details>'+(d.verification?'<p>Live verification: '+esc(JSON.stringify(d.verification))+'</p>':'')+(d.error_message?'<p class="error">'+esc(d.error_message)+'</p>':'')+'</div><div class="record-actions">'+(d.status==='ready_for_approval'?'<button class="mini primary" data-seo-article-publish="'+esc(d.id)+'" type="button">Approve & publish to test</button><button class="mini" data-seo-article-reject="'+esc(d.id)+'" type="button">Reject</button>':'')+(d.status==='published'||d.status==='verification_failed'?'<button class="mini" data-seo-article-verify="'+esc(d.id)+'" type="button">Verify live page</button>':'')+'</div></article>';
+  }).join(''):'<div class="empty">No SEO article drafts yet. Refresh Search Console data, then generate a draft.</div>';
+ }catch(error){box.innerHTML='<div class="empty">'+esc(error.message)+'</div>';}
+}
+$('#seo-article-generate')?.addEventListener('click',async()=>{
+ const button=$('#seo-article-generate'),status=$('#seo-article-status');
+ if(!window.confirm('Generate one new article draft using observed Search Console data? This does not publish anything.'))return;
+ button.disabled=true;status.textContent='Researching Search Console opportunities and checking existing pages for overlap…';
+ try{const data=await api('/api/seo/articles/drafts',{method:'POST',body:JSON.stringify({})});status.textContent='Draft created. Review the article and validation checks below; nothing has been published.';await loadSeoArticleDrafts();}
+ catch(error){status.textContent=error.message;}
+ finally{button.disabled=false;}
+});
+$('#seo-article-refresh')?.addEventListener('click',loadSeoArticleDrafts);
+$('#seo-article-drafts')?.addEventListener('click',async event=>{
+ const publish=event.target.closest('[data-seo-article-publish]'),reject=event.target.closest('[data-seo-article-reject]'),verify=event.target.closest('[data-seo-article-verify]');
+ const status=$('#seo-article-status');
+ if(publish){
+  if(!window.confirm('Approve this exact article and publish it to the isolated AutoRevenue AI TEST service? This does not publish to production.'))return;
+  publish.disabled=true;status.textContent='Publishing approved article and sitemap to the test branch…';
+  try{const data=await api('/api/seo/articles/drafts/'+encodeURIComponent(publish.dataset.seoArticlePublish)+'/publish',{method:'POST',body:JSON.stringify({})});status.textContent='Committed to test branch ('+data.published.commitSha+'). Wait for the test deployment, then run live verification.';await loadSeoArticleDrafts();}
+  catch(error){status.textContent=error.message;publish.disabled=false;}
+ }else if(reject){
+  if(!window.confirm('Reject this article draft?'))return;
+  reject.disabled=true;try{await api('/api/seo/articles/drafts/'+encodeURIComponent(reject.dataset.seoArticleReject)+'/reject',{method:'POST',body:JSON.stringify({})});status.textContent='Draft rejected.';await loadSeoArticleDrafts();}catch(error){status.textContent=error.message;reject.disabled=false;}
+ }else if(verify){
+  verify.disabled=true;status.textContent='Checking live HTTP status, canonical, indexability, H1 and sitemap…';
+  try{const result=await api('/api/seo/articles/drafts/'+encodeURIComponent(verify.dataset.seoArticleVerify)+'/verify',{method:'POST',body:JSON.stringify({})});status.textContent=(result.ok?'All live checks passed. ':'Live verification failed: ')+JSON.stringify(result.checks);await loadSeoArticleDrafts();}
+  catch(error){status.textContent=error.message;verify.disabled=false;}
+ }
 });
 
 let seoSearchConsoleConfigured = false;
