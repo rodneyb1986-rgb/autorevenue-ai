@@ -8,6 +8,7 @@ on:
       - autorevenue-ai-2.0-test
       - autorevenue-2.1-hardening
       - seo-meta-description-length
+      - seo-agent-performance-improvements-2026-12-12
   pull_request:
     branches:
       - main
