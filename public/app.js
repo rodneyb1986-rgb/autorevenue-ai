@@ -75,8 +75,55 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
-$$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
+function view(name){if(name==='logs'){renderLogs();} if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
+$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
+
+function collectLogEvents(){
+ const out=[];
+ const add=(source,rows)=>{(Array.isArray(rows)?rows:[]).forEach((item,index)=>{
+  if(!item||typeof item!=='object')return;
+  const rawStatus=String(item.status||item.result||item.outcome||item.state||'').toLowerCase();
+  const text=String(item.message||item.summary||item.title||item.task||item.name||item.action||item.event||item.type||source+' event');
+  const severity=/fail|error|exception|denied|crash/.test(rawStatus+' '+text.toLowerCase())?'error':/warn|pending|attention|retry|blocked/.test(rawStatus+' '+text.toLowerCase())?'warning':/success|complete|completed|sent|published|committed|paid/.test(rawStatus)?'success':'info';
+  const timestamp=item.at||item.createdAt||item.startedAt||item.completedAt||item.updatedAt||item.recordedAt||item.date||null;
+  const details=JSON.stringify(item,null,2);
+  out.push({source,message:text,severity,timestamp,details,id:String(item.id||item.runId||source+'-'+index)});
+ });};
+ add('Activity',state.activity);
+ add('Agent runs',state.agentRuns);
+ add('Automation',state.automationRuns);
+ add('Agent tasks',state.agentTasks);
+ add('AI usage',state.aiUsage);
+ add('SEO audits',state.seoAudits);
+ ['seoSearchConsoleReports','seoPageSpeedReports','seoCompetitorReports','seoStrategyReports','seoKeywordResearchReports','seoOnPageReports','seoLocalReports'].forEach(key=>add('SEO reports',state[key]));
+ return out.sort((a,b)=>new Date(b.timestamp||0)-new Date(a.timestamp||0));
+}
+function filteredLogEvents(){
+ const q=($('#logs-search')?.value||'').trim().toLowerCase(),source=$('#logs-source')?.value||'all',severity=$('#logs-severity')?.value||'all',hours=$('#logs-range')?.value||'all';
+ const cutoff=hours==='all'?0:Date.now()-Number(hours)*3600000;
+ return collectLogEvents().filter(x=>(source==='all'||x.source===source)&&(severity==='all'||x.severity===severity)&&(!cutoff||!x.timestamp||new Date(x.timestamp).getTime()>=cutoff)&&(!q||(x.message+' '+x.details+' '+x.source).toLowerCase().includes(q)));
+}
+function renderLogs(){
+ const all=collectLogEvents(),rows=filteredLogEvents(),errors=all.filter(x=>x.severity==='error').length,warnings=all.filter(x=>x.severity==='warning').length;
+ $('#logs-total').textContent=all.length.toLocaleString();$('#logs-errors').textContent=errors.toLocaleString();$('#logs-warnings').textContent=warnings.toLocaleString();
+ $('#logs-latest').textContent=all[0]?.timestamp?new Date(all[0].timestamp).toLocaleString():'—';
+ $('#logs-status').textContent='Showing '+rows.length.toLocaleString()+' of '+all.length.toLocaleString()+' recorded events · refreshed '+new Date().toLocaleTimeString();
+ $('#logs-list').innerHTML=rows.length?rows.map((x,i)=>'<details class="log-entry"><summary><span class="log-level '+x.severity+'">'+esc(x.severity.toUpperCase())+'</span><span class="log-source">'+esc(x.source)+'</span><span class="log-message">'+esc(x.message)+'</span><time>'+esc(x.timestamp?new Date(x.timestamp).toLocaleString():'Timestamp unavailable')+'</time></summary><pre>'+esc(x.details)+'</pre></details>').join(''):'<div class="empty">No recorded events match these filters.</div>';
+}
+async function refreshLogs(){
+ const status=$('#logs-status'),button=$('#logs-refresh');if(button)button.disabled=true;
+ try{state=await api('/api/state');state.settings=state.settings||{};renderLogs();}
+ catch(error){if(status)status.textContent='Could not refresh logs: '+error.message;}
+ finally{if(button)button.disabled=false;}
+}
+['logs-search','logs-source','logs-severity','logs-range'].forEach(id=>{const el=$('#'+id);if(el)el.addEventListener(id==='logs-search'?'input':'change',renderLogs);});
+$('#logs-refresh')?.addEventListener('click',refreshLogs);
+$('#logs-export')?.addEventListener('click',()=>{
+ const rows=filteredLogEvents(),quote=value=>'"'+String(value??'').replace(/"/g,'""')+'"';
+ const csv=[['timestamp','severity','source','message','details'],...rows.map(x=>[x.timestamp||'',x.severity,x.source,x.message,x.details])].map(row=>row.map(quote).join(',')).join('\r\n');
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='autorevenue-system-logs.csv';a.click();URL.revokeObjectURL(url);
+});
+
 
 
 function seoSearchConsoleHost(value){try{const raw=String(value||'').trim();const url=raw.startsWith('sc-domain:')?'https://'+raw.slice(10):raw;return new URL(url).hostname.toLowerCase().replace(/^www\./,'')}catch{return ''}}
