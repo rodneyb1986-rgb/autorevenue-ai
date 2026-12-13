@@ -216,3 +216,15 @@ footer{padding:30px 0 14px;color:#8295b1}
 .login-intro-link{display:inline-block;margin-top:5px;color:var(--cyan);font-weight:750;text-decoration:none}
 .login-intro-link:hover{text-decoration:underline}
 @media(max-width:650px){.login-intro{padding:20px}.login-intro-grid{grid-template-columns:1fr}}
+
+/* System Logs */
+.log-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:16px 0}
+.log-filters label{display:grid;gap:6px;color:var(--muted,#8fa3be);font-size:13px}
+.log-entry{border-bottom:1px solid var(--line,#26364d);padding:10px 0}
+.log-entry summary{display:grid;grid-template-columns:82px 120px minmax(120px,1fr) auto;align-items:center;gap:10px;cursor:pointer;list-style:none}
+.log-level{font-size:11px;font-weight:700;letter-spacing:.04em}
+.log-level.error{color:#ff8585}.log-level.warning{color:#f6c76b}.log-level.info{color:#78b8f5}
+.log-source,.log-entry time{color:var(--muted,#8fa3be);font-size:12px}
+.log-message{overflow-wrap:anywhere}.log-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:rgba(100,120,150,.08);border-radius:8px;font-size:12px}
+.log-latest{font-size:13px!important}
+@media(max-width:650px){.log-entry summary{grid-template-columns:70px 1fr}.log-entry time{grid-column:2}.log-message{grid-column:1/-1}}
