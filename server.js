@@ -448,17 +448,6 @@ app.get('/api/admin/logs', requireAuth, async (req, res) => {
     return res.status(503).json({error:'System logs are temporarily unavailable.'});
   }
 });
-function requireMasterAutomation(req,res,next) {') + '%' : null, limit]
-      );
-      return res.set('Cache-Control','no-store').json({ok:true,logs:result.rows,storage:'postgres'});
-    }
-    const logs=recentSystemLogs.filter(item=>(!level||item.level===level)&&(!source||item.source===source)&&(!search||(item.message+' '+item.event).toLowerCase().includes(search.toLowerCase()))).slice(0,limit);
-    return res.set('Cache-Control','no-store').json({ok:true,logs,storage:'memory'});
-  } catch (error) {
-    console.error('System logs query failed:', error.message);
-    return res.status(503).json({error:'System logs are temporarily unavailable.'});
-  }
-});
 function requireMasterAutomation(req,res,next) {
   const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
   if(!masterAutomationEnabled(config)) return res.status(403).json({error:'Automation is paused by the master automation switch.'});
