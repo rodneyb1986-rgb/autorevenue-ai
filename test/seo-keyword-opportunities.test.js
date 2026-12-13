@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildKeywordOpportunities, scoreOpportunity, matchTopicToSearchConsole } = require('../lib/seo-keyword-opportunities');
+const { buildKeywordOpportunities, buildPageQueryOpportunities, scoreOpportunity, matchTopicToSearchConsole } = require('../lib/seo-keyword-opportunities');
 
 test('keyword opportunities use observed Search Console data and rank by transparent priority score', () => {
   const result = buildKeywordOpportunities({
@@ -75,4 +75,21 @@ test('competitor topic validation rejects one-word query matches as insufficient
   const result = matchTopicToSearchConsole('HVAC SEO services', report);
   assert.equal(result.status, 'unvalidated');
   assert.equal(result.priorityScore, null);
+});
+
+test('page/query opportunities preserve the exact page associated with observed search demand', () => {
+  const result = buildPageQueryOpportunities({
+    startDate: '2026-11-01', endDate: '2026-11-28',
+    queryPageRows: [
+      { query: 'monthly seo services', page: 'https://autorevenueai.com/monthly-seo-management.html', clicks: 2, impressions: 90, ctr: 0.022, position: 12 },
+      { query: 'seo cost small business', page: 'https://autorevenueai.com/how-much-does-seo-cost-small-business.html', clicks: 0, impressions: 70, ctr: 0, position: 8 },
+      { query: 'irrelevant', page: 'https://autorevenueai.com/', clicks: 0, impressions: 0, ctr: 0, position: 5 }
+    ]
+  });
+  assert.equal(result.length, 2);
+  assert.equal(result[0].page, 'https://autorevenueai.com/how-much-does-seo-cost-small-business.html');
+  assert.equal(result[0].query, 'seo cost small business');
+  assert.equal(result[0].source, 'Google Search Console query/page report');
+  assert.equal(result[0].sourceRange, '2026-11-01 to 2026-11-28');
+  assert.ok(result.every(row => row.recommendedAction && row.priorityScore >= 0));
 });
