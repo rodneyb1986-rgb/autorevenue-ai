@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s),$$=s=>document.querySelectorAll(s);
-const KEY='autorevenue_session';let token=sessionStorage.getItem(KEY)||'',state={opportunities:[],campaigns:[],content:[],revenue:[],approvals:[],activity:[],settings:{niche:'',monthlyGoal:500,autonomy:'approval',strategies:['affiliate','digital-products','lead-generation','content']}},generatedAsset='',generatedGolfPitch='',aiPricingConfigured=false;
+const KEY='autorevenue_session';let serverLogs=[];let token=sessionStorage.getItem(KEY)||'',state={opportunities:[],campaigns:[],content:[],revenue:[],approvals:[],activity:[],settings:{niche:'',monthlyGoal:500,autonomy:'approval',strategies:['affiliate','digital-products','lead-generation','content']}},generatedAsset='',generatedGolfPitch='',aiPricingConfigured=false;
 function money(n){return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(n)||0)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function headers(){return {'Content-Type':'application/json','Authorization':'Bearer '+token}}
@@ -75,7 +75,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='logs'){renderLogs();} if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='logs'){refreshLogs();} if(name==='seo'){loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
 $('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 function collectLogEvents(){
@@ -90,6 +90,7 @@ function collectLogEvents(){
   out.push({source,message:text,severity,timestamp,details,id:String(item.id||item.runId||source+'-'+index)});
  });};
  add('Activity',state.activity);
+ serverLogs.forEach((item,index)=>out.push({source:'Server requests',message:String(item.message||item.event||'Server event'),severity:item.level||'info',timestamp:item.created_at||item.createdAt||null,details:JSON.stringify(item,null,2),id:String(item.id||'server-'+index)}));
  add('Agent runs',state.agentRuns);
  add('Automation',state.automationRuns);
  add('Agent tasks',state.agentTasks);
@@ -112,8 +113,8 @@ function renderLogs(){
 }
 async function refreshLogs(){
  const status=$('#logs-status'),button=$('#logs-refresh');if(button)button.disabled=true;
- try{state=await api('/api/state');state.settings=state.settings||{};renderLogs();}
- catch(error){if(status)status.textContent='Could not refresh logs: '+error.message;}
+ try{const [logData,workspace]=await Promise.all([api('/api/admin/logs?limit=500'),api('/api/state')]);serverLogs=Array.isArray(logData.logs)?logData.logs:[];state=workspace;state.settings=state.settings||{};renderLogs();}
+ catch(error){if(status)status.textContent='Could not refresh server logs: '+error.message+' · Workspace events remain available after the page reloads.';renderLogs();}
  finally{if(button)button.disabled=false;}
 }
 ['logs-search','logs-source','logs-severity','logs-range'].forEach(id=>{const el=$('#'+id);if(el)el.addEventListener(id==='logs-search'?'input':'change',renderLogs);});
