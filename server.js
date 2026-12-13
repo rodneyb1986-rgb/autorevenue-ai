@@ -436,8 +436,19 @@ app.get('/api/admin/logs', requireAuth, async (req, res) => {
   try {
     if (pool) {
       const result = await pool.query(
-        'SELECT id, level, source, event, message, details, created_at FROM autorevenue_ai_system_logs WHERE ($1::text IS NULL OR level=$1) AND ($2::text IS NULL OR source=$2) AND ($3::text IS NULL OR message ILIKE $3 OR event ILIKE $3) ORDER BY created_at DESC LIMIT $4',
-        [level, source, search ? '%' + search.replace(/[\\%_]/g, '\\function requireMasterAutomation(req,res,next) {') + '%' : null, limit]
+        "SELECT id, level, source, event, message, details, created_at FROM autorevenue_ai_system_logs WHERE ($1::text IS NULL OR level=$1) AND ($2::text IS NULL OR source=$2) AND ($3::text IS NULL OR message ILIKE '%' || $3 || '%' OR event ILIKE '%' || $3 || '%') ORDER BY created_at DESC LIMIT $4",
+        [level, source, search, limit]
+      );
+      return res.set('Cache-Control','no-store').json({ok:true,logs:result.rows,storage:'postgres'});
+    }
+    const logs=recentSystemLogs.filter(item=>(!level||item.level===level)&&(!source||item.source===source)&&(!search||(item.message+' '+item.event).toLowerCase().includes(search.toLowerCase()))).slice(0,limit);
+    return res.set('Cache-Control','no-store').json({ok:true,logs,storage:'memory'});
+  } catch (error) {
+    console.error('System logs query failed:', error.message);
+    return res.status(503).json({error:'System logs are temporarily unavailable.'});
+  }
+});
+function requireMasterAutomation(req,res,next) {') + '%' : null, limit]
       );
       return res.set('Cache-Control','no-store').json({ok:true,logs:result.rows,storage:'postgres'});
     }
