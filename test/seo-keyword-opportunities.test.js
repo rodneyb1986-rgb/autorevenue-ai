@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildKeywordOpportunities, scoreOpportunity, matchTopicToSearchConsole } = require('../lib/seo-keyword-opportunities');
+const { buildKeywordOpportunities, buildPageQueryOpportunities, scoreOpportunity, matchTopicToSearchConsole } = require('../lib/seo-keyword-opportunities');
 
 test('keyword opportunities use observed Search Console data and rank by transparent priority score', () => {
   const result = buildKeywordOpportunities({
