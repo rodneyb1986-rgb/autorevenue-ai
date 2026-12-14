@@ -75,7 +75,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 function collectLogEvents(){
@@ -557,7 +557,7 @@ $('#seo-audit-history').addEventListener('click',async event=>{
  try{const data=await api('/api/seo/audits');const audit=(data.audits||[]).find(item=>item.id===button.dataset.seoAudit);if(audit)renderSeoAudit(audit)}catch(error){$('#seo-audit-status').textContent=error.message}
 });
 
-$$$('[data-go]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.go)));$('#new-content').onclick=()=>view('content');
+$('[data-go]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.go)));$('#new-content').onclick=()=>view('content');
 
 
 function addActivity(message){state.activity.unshift({message,at:new Date().toISOString()});state.activity=state.activity.slice(0,40)}
@@ -629,13 +629,13 @@ function render(){
  const usageBox=$('#ai-usage-summary');if(usageBox)usageBox.textContent='Today: '+todayRows.length+' requests · '+tokens(todayRows).toLocaleString()+' tokens | This month: '+monthRows.length+' requests · '+tokens(monthRows).toLocaleString()+' tokens.';const costBox=$('#ai-cost-summary');if(costBox){const cost=rows=>rows.reduce((n,x)=>n+Number(x.estimatedCostUsd||0),0);costBox.textContent=aiPricingConfigured?'Estimated API cost · today: '+money(cost(todayRows))+' · this month: '+money(cost(monthRows))+'. Based on the per-million-token rates configured in Render.':'API cost estimates are not enabled yet. Configure OPENAI_INPUT_USD_PER_1M and OPENAI_OUTPUT_USD_PER_1M in Render using the rates for your selected model.';}
  const automation=state.settings.automation||{masterEnabled:true,departments:{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0}};
  $('#automation-master').checked=automation.masterEnabled!==false;
- $$$('.automation-level').forEach(select=>{select.value=String(automation.departments?.[select.dataset.department]??0);});
+ $('.automation-level').forEach(select=>{select.value=String(automation.departments?.[select.dataset.department]??0);});
   const seoFunctions=automation.seoFunctions||{};
-  $$$('.seo-function-level').forEach(select=>{select.value=String(seoFunctions[select.dataset.seoFunction]??2);});
+  $('.seo-function-level').forEach(select=>{select.value=String(seoFunctions[select.dataset.seoFunction]??2);});
   const parentSeo=Number(automation.departments?.seo??2);
   const effectiveBox=$('#seo-automation-effective');
   if(effectiveBox)effectiveBox.textContent='Main SEO level: '+parentSeo+'. Each function is limited to the lower of its selected level and '+parentSeo+'.';
- $('#setting-niche').value=state.settings.niche||'';$('#setting-goal').value=state.settings.monthlyGoal??500;$('#setting-autonomy').value=state.settings.autonomy||'approval';$$$('.strategy').forEach(c=>c.checked=(state.settings.strategies||[]).includes(c.value));
+ $('#setting-niche').value=state.settings.niche||'';$('#setting-goal').value=state.settings.monthlyGoal??500;$('#setting-autonomy').value=state.settings.autonomy||'approval';$('.strategy').forEach(c=>c.checked=(state.settings.strategies||[]).includes(c.value));
 
 }
 document.addEventListener('click',e=>{
@@ -1020,7 +1020,7 @@ async function runSpecialistAgent(department,button){
  }catch(error){if(target)target.textContent=error.message;}
  finally{if(button){button.disabled=false;button.textContent=prior;}}
 }
-$$$('[data-agent-run]').forEach(button=>button.addEventListener('click',()=>runSpecialistAgent(button.dataset.agentRun,button)));
+$('[data-agent-run]').forEach(button=>button.addEventListener('click',()=>runSpecialistAgent(button.dataset.agentRun,button)));
 if($('#agent-runs-refresh'))$('#agent-runs-refresh').addEventListener('click',loadAgentRuns);
 
 if($('#agent-open-seo'))$('#agent-open-seo').addEventListener('click',()=>view('seo'));
