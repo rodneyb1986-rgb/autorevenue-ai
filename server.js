@@ -1772,8 +1772,11 @@ async function getLeadEmailReadiness() {
   const fromMatch=fromRaw.match(/<\s*([^>\s]+@[^>\s]+)\s*>/)||fromRaw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   const fromEmail=fromMatch?String(fromMatch[1]||fromMatch[0]).toLowerCase():'';
   const domain=fromEmail.split('@')[1]||'';
-  const replyTo=String(process.env.EMAIL_REPLY_TO||fromEmail).trim();
+  const replyTo=String(process.env.EMAIL_REPLY_TO||'').trim();
+  const postalAddress=String(process.env.OUTREACH_POSTAL_ADDRESS||'').trim();
   if(!process.env.RESEND_API_KEY||!fromEmail) return {ready:false,from:fromEmail,replyTo,domain,reason:'RESEND_API_KEY or a valid EMAIL_FROM address is missing.'};
+  if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(replyTo)) return {ready:false,from:fromEmail,replyTo,domain,reason:'Set EMAIL_REPLY_TO to a monitored inbox that can receive replies and opt-out requests.'};
+  if(postalAddress.length<10) return {ready:false,from:fromEmail,replyTo,domain,reason:'Set OUTREACH_POSTAL_ADDRESS to AutoRevenue AI’s valid physical mailing address before sending commercial outreach.'};
   if(domain!=='autorevenueai.com'&&!domain.endsWith('.autorevenueai.com')) return {ready:false,from:fromEmail,replyTo,domain,reason:'The configured sender must use the verified autorevenueai.com domain.'};
   try {
     const response=await fetch('https://api.resend.com/domains',{headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,Accept:'application/json'},signal:AbortSignal.timeout(10000)});
@@ -1809,7 +1812,7 @@ app.post('/api/leads/:id/send', requireAuth, limited('lead-outreach-send',10,360
   const body=subjectMatch?draft.replace(subjectMatch[0],'').trim():draft;
   if(body.length<10) return res.status(400).json({error:'The email body is empty. Edit the draft and try again.'});
   try {
-    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.EMAIL_FROM,to:[recipient],reply_to:readiness.replyTo,subject,text:body,html:'<div style="font-family:Arial,sans-serif;line-height:1.6">'+escapeEmailHtml(body)+'</div>'}),signal:AbortSignal.timeout(20000)});
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.EMAIL_FROM,to:[recipient],reply_to:readiness.replyTo,subject,text:body+'\\n\\nAutoRevenue AI\\n'+process.env.OUTREACH_POSTAL_ADDRESS+'\\n\\nTo stop receiving emails from AutoRevenue AI, reply with \\"unsubscribe\\".',html:'<div style="font-family:Arial,sans-serif;line-height:1.6">'+escapeEmailHtml(body)+'</div><hr><p style="font-size:12px;color:#555">AutoRevenue AI<br>'+escapeEmailHtml(process.env.OUTREACH_POSTAL_ADDRESS)+'<br>To stop receiving emails from AutoRevenue AI, reply with &quot;unsubscribe&quot;.</p>'}),signal:AbortSignal.timeout(20000)});
     const result=await response.json().catch(()=>({}));
     if(!response.ok) return res.status(502).json({error:'Resend rejected the email (HTTP '+response.status+'). No sent status was recorded.'});
     const sentAt=new Date().toISOString();
