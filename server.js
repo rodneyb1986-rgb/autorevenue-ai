@@ -1693,6 +1693,81 @@ app.get('/api/client-intakes', requireAuth, (req, res) => {
   const invites = (state.clientIntakeInvites || []).filter(x => !x.submittedAt && Date.parse(x.expiresAt) > Date.now()).map(x => ({ id:x.id, contactName:x.contactName, email:x.email, createdAt:x.createdAt, expiresAt:x.expiresAt }));
   res.json({ ok:true, intakes, invites });
 });
+app.get('/api/leads', requireAuth, (req,res) => {
+  res.set('Cache-Control','no-store').json({ok:true,leads:(state.leads||[]).slice(0,500)});
+});
+app.post('/api/leads', requireAuth, limited('lead-create',60,3600000), async (req,res) => {
+  const businessName=String((req.body&&req.body.businessName)||'').trim().slice(0,160);
+  const website=String((req.body&&req.body.website)||'').trim().slice(0,2048);
+  const email=normalizeCustomerEmail((req.body&&req.body.email)||'');
+  const contactName=String((req.body&&req.body.contactName)||'').trim().slice(0,120);
+  const phone=String((req.body&&req.body.phone)||'').trim().slice(0,60);
+  const niche=String((req.body&&req.body.niche)||'').trim().slice(0,160);
+  const source=String((req.body&&req.body.source)||'').trim().slice(0,100);
+  const sourceUrl=String((req.body&&req.body.sourceUrl)||'').trim().slice(0,2048);
+  const evidence=String((req.body&&req.body.evidence)||'').trim().slice(0,2000);
+  const fitScore=Math.max(0,Math.min(100,Number((req.body&&req.body.fitScore)||0)));
+  const validUrl=(value)=>{if(!value)return true;try{const u=new URL(value);return u.protocol==='http:'||u.protocol==='https:';}catch{return false;}};
+  if(businessName.length<2)return res.status(400).json({error:'Enter a business name.'});
+  if(!validUrl(website)||!validUrl(sourceUrl))return res.status(400).json({error:'Website and source must be valid http or https URLs.'});
+  if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({error:'Enter a valid email address or leave it blank.'});
+  const duplicate=(state.leads||[]).find(x=>(website&&String(x.website||'').toLowerCase()===website.toLowerCase())||(email&&String(x.email||'').toLowerCase()===email)||(String(x.businessName||'').toLowerCase()===businessName.toLowerCase()&&String(x.niche||'').toLowerCase()===niche.toLowerCase()));
+  if(duplicate)return res.status(409).json({error:'This business already exists in the lead pipeline.',duplicateId:duplicate.id});
+  const now=new Date().toISOString();
+  const lead={id:crypto.randomUUID(),businessName,website,email,contactName,phone,niche,source,sourceUrl,evidence,fitScore,stage:'New',nextFollowUp:'',notes:'',outreachDraft:'',createdAt:now,updatedAt:now};
+  const next=structuredClone(state);next.leads=Array.isArray(next.leads)?next.leads:[];
+  next.leads.unshift(lead);next.leads=next.leads.slice(0,500);
+  next.activity.unshift({message:'Added prospect to lead pipeline: '+businessName,at:now});
+  await saveState(next);res.status(201).json({ok:true,lead});
+});
+app.patch('/api/leads/:id', requireAuth, limited('lead-update',120,3600000), async (req,res) => {
+  const next=structuredClone(state),lead=(next.leads||[]).find(x=>x.id===req.params.id);
+  if(!lead)return res.status(404).json({error:'Lead not found.'});
+  const body=req.body||{};
+  const stages=['New','Qualified','Draft ready','Contacted','Replied','Won','Lost'];
+  if(body.stage!==undefined)lead.stage=stages.includes(String(body.stage))?String(body.stage):'New';
+  if(body.fitScore!==undefined){const score=Number(body.fitScore);if(!Number.isFinite(score)||score<0||score>100)return res.status(400).json({error:'Fit score must be between 0 and 100.'});lead.fitScore=Math.round(score);}
+  if(body.nextFollowUp!==undefined){const date=String(body.nextFollowUp||'');if(date&&!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({error:'Follow-up date must use YYYY-MM-DD.'});lead.nextFollowUp=date;}
+  if(body.notes!==undefined)lead.notes=String(body.notes||'').trim().slice(0,3000);
+  if(body.outreachDraft!==undefined)lead.outreachDraft=String(body.outreachDraft||'').slice(0,6000);
+  lead.updatedAt=new Date().toISOString();await saveState(next);res.json({ok:true,lead});
+});
+app.post('/api/leads/research-plan', requireAuth, requireDepartmentLevel('leads',1), limited('lead-research-plan',8,3600000), aiDailyBudget, async (req,res) => {
+  const niche=String((req.body&&req.body.niche)||state.settings.niche||'').trim().slice(0,160);
+  const offer=String((req.body&&req.body.offer)||'SEO services for small businesses').trim().slice(0,240);
+  const geography=String((req.body&&req.body.geography)||'United States').trim().slice(0,120);
+  if(niche.length<2)return res.status(400).json({error:'Enter a niche or industry.'});
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI is not configured on the test service.'});
+  try{
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:45000,maxRetries:0});
+    const system='You are a B2B prospect research strategist. Create a practical, ethical, zero-spend prospect discovery plan. Do not invent businesses, people, contact details, search volumes, or evidence. Return valid JSON only. Search queries must target public business websites and public business directories. Never suggest scraping private data, bypassing access controls, buying lists, or sending unsolicited messages. Distinguish research hypotheses from verified prospects.';
+    const prompt='Target niche: '+niche+'. Offer: '+offer+'. Geography: '+geography+'. Return JSON exactly: {"idealCustomerProfile":"...","buyingSignals":["..."],"disqualifiers":["..."],"searchQueries":[{"label":"...","query":"..."}],"qualificationChecklist":["..."],"firstOfferAngle":"...","dataCautions":["..."]}. Provide 6 Google search queries and 5 qualification criteria. Do not name businesses or invent contact details.';
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1200});
+    let raw=String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim();
+    raw=raw.replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,'');
+    const plan=JSON.parse(raw);
+    if(typeof plan.idealCustomerProfile!=='string'||!Array.isArray(plan.searchQueries)||plan.searchQueries.length<3)throw new Error('The research plan was incomplete.');
+    const safe={idealCustomerProfile:plan.idealCustomerProfile.slice(0,1800),buyingSignals:(plan.buyingSignals||[]).slice(0,8).map(x=>String(x).slice(0,300)),disqualifiers:(plan.disqualifiers||[]).slice(0,8).map(x=>String(x).slice(0,300)),searchQueries:plan.searchQueries.slice(0,8).map(x=>({label:String(x.label||'Search').slice(0,120),query:String(x.query||'').slice(0,300)})).filter(x=>x.query),qualificationChecklist:(plan.qualificationChecklist||[]).slice(0,8).map(x=>String(x).slice(0,300)),firstOfferAngle:String(plan.firstOfferAngle||'').slice(0,800),dataCautions:(plan.dataCautions||[]).slice(0,8).map(x=>String(x).slice(0,300)),createdAt:new Date().toISOString(),niche,offer,geography};
+    await recordAIUsage(completion,'Lead prospect research plan');res.json({ok:true,plan:safe,prospectsFound:0,externalActions:0});
+  }catch(error){console.error('Lead research plan failed:',error.message);res.status(502).json({error:'Could not build a prospect research plan. '+String(error.message||'').slice(0,240)});}
+});
+app.post('/api/leads/:id/draft', requireAuth, requireDepartmentLevel('leads',1), limited('lead-outreach-draft',30,3600000), aiDailyBudget, async (req,res) => {
+  const lead=(state.leads||[]).find(x=>x.id===req.params.id);
+  if(!lead)return res.status(404).json({error:'Lead not found.'});
+  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)return res.status(503).json({error:'AI is not configured on the test service.'});
+  try{
+    const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:45000,maxRetries:0});
+    const system='Write a concise, respectful first-contact business email draft. Use only supplied verified facts. Do not claim an audit or review was completed unless evidence explicitly says so. Do not fabricate a recipient name, results, rankings, or a business problem. If evidence is thin, use a neutral question. This is a draft only; never send it.';
+    const prompt='Create an outreach email draft. Business: '+lead.businessName+'. Website: '+(lead.website||'not provided')+'. Contact: '+(lead.contactName||'not provided')+'. Niche: '+(lead.niche||'not provided')+'. Offer: '+String((req.body&&req.body.offer)||'SEO services for small businesses').slice(0,240)+'. Public evidence supplied by owner: '+String(lead.evidence||'No specific evidence supplied').slice(0,2000)+'. Source: '+String(lead.sourceUrl||'not provided').slice(0,500)+'. Return a subject and concise email body with a low-pressure call to action.';
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:700});
+    const draft=String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim();
+    if(!draft)throw new Error('The model returned an empty draft.');
+    const next=structuredClone(state),saved=(next.leads||[]).find(x=>x.id===lead.id);
+    saved.outreachDraft=draft.slice(0,6000);saved.stage='Draft ready';saved.updatedAt=new Date().toISOString();
+    await saveState(next);await recordAIUsage(completion,'Lead outreach draft');res.json({ok:true,lead:saved,sent:false,externalActions:0});
+  }catch(error){console.error('Lead outreach draft failed:',error.message);res.status(502).json({error:'Could not generate the outreach draft. '+String(error.message||'').slice(0,240)});}
+});
+
 
 
 async function sendDigitalDeliveryEmail(order) {
