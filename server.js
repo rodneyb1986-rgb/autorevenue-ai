@@ -1796,7 +1796,7 @@ app.post('/api/public/leads', limited('public-lead-intake',12,3600000), async (r
     next.activity.unshift({message:'New consent-based website inquiry received from '+businessName,at:now});
   }
   next.marketingEvents=Array.isArray(next.marketingEvents)?next.marketingEvents:[];
-  next.marketingEvents.unshift({id:crypto.randomUUID(),eventName:'lead_submit',pagePath:'/ ',referrerHost:'',utmSource:String(body.utmSource||'').slice(0,120),utmMedium:String(body.utmMedium||'').slice(0,120),utmCampaign:String(body.utmCampaign||'').slice(0,160),createdAt:new Date().toISOString()});
+  next.marketingEvents.unshift({id:crypto.randomUUID(),eventName:'lead_submit',pagePath:'/',referrerHost:'',utmSource:String(body.utmSource||'').slice(0,120),utmMedium:String(body.utmMedium||'').slice(0,120),utmCampaign:String(body.utmCampaign||'').slice(0,160),createdAt:new Date().toISOString()});
   next.marketingEvents=next.marketingEvents.slice(0,500);
   await saveState(next);res.status(202).json({ok:true,message:'Thank you. Your request has been received.'});
 });
