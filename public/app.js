@@ -76,7 +76,7 @@ async function loadSelfSiteExecutionStatus(){
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
 function view(name){if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
-$$$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
+$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 function collectLogEvents(){
  const out=[];
