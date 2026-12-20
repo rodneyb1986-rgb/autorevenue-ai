@@ -16,14 +16,29 @@
     box.innerHTML='<article class="record"><div><strong>Ideal customer profile</strong><p>'+esc(plan.idealCustomerProfile)+'</p><strong>Buying signals</strong>'+list(plan.buyingSignals)+'<strong>Disqualifiers</strong>'+list(plan.disqualifiers)+'<strong>Suggested offer angle</strong><p>'+esc(plan.firstOfferAngle)+'</p><strong>Qualification checklist</strong>'+list(plan.qualificationChecklist)+'<strong>Data cautions</strong>'+list(plan.dataCautions)+'</div></article>'+
       '<article class="record"><div><strong>Free public-search queries</strong><p class="muted">Open each query, verify the business and evidence, then add it below. These are search suggestions, not confirmed prospects.</p>'+((plan.searchQueries||[]).map(item=>'<p><a target="_blank" rel="noopener noreferrer" href="https://www.google.com/search?q='+encodeURIComponent(item.query)+'">'+esc(item.label)+': '+esc(item.query)+'</a></p>').join(''))+'</div></article>';
   }
+  async function sendEmailSelfTest(button) {
+    if(!emailReadiness?.ready){await loadEmailReadiness();}
+    if(!emailReadiness?.ready){alert(emailReadiness?.reason||'Email setup is not ready.');return;}
+    if(!window.confirm('Send one setup-test email from '+emailReadiness.from+' to your own inbox '+emailReadiness.replyTo+'? No prospect will be contacted.'))return;
+    button.disabled=true;
+    const status=$('#lead-email-test-status');if(status)status.textContent='Sending test…';
+    try{
+      const result=await request('/api/leads/email-test',{method:'POST',body:JSON.stringify({approved:true})});
+      if(status)status.textContent='Resend accepted the test email for '+result.to+'. Check your inbox and spam folder.';
+    }catch(error){if(status)status.textContent=error.message;}
+    finally{button.disabled=false;}
+  }
   async function loadEmailReadiness() {
     const box=$('#lead-email-status');if(!box)return;
     try{
       emailReadiness=await request('/api/leads/email-status');
       box.className='notice '+(emailReadiness.ready?'success':'warning');
       box.textContent=emailReadiness.ready?'Ready to send from '+emailReadiness.from+' · replies to '+emailReadiness.replyTo+'. Domain '+emailReadiness.domain+' is verified in Resend.':'Sending locked: '+(emailReadiness.reason||'Email configuration is incomplete.')+(emailReadiness.from?' Sender configured as '+emailReadiness.from+'.':'');
+      const testButton=$('#lead-email-test');if(testButton)testButton.disabled=!emailReadiness.ready;
     }catch(error){emailReadiness=null;box.className='notice warning';box.textContent='Could not verify email readiness: '+error.message;}
   }
+  const emailTestButton=$('#lead-email-test');
+  if(emailTestButton)emailTestButton.addEventListener('click',()=>sendEmailSelfTest(emailTestButton));
   function renderLeads() {
     const dueDate=new Date().toISOString().slice(0,10);
     const qualified=leads.filter(x=>['Qualified','Draft ready','Contacted','Replied','Won'].includes(x.stage)).length;
