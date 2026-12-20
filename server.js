@@ -1767,6 +1767,71 @@ app.post('/api/leads/:id/draft', requireAuth, requireDepartmentLevel('leads',1),
     await saveState(next);await recordAIUsage(completion,'Lead outreach draft');res.json({ok:true,lead:saved,sent:false,externalActions:0});
   }catch(error){console.error('Lead outreach draft failed:',error.message);res.status(502).json({error:'Could not generate the outreach draft. '+String(error.message||'').slice(0,240)});}
 });
+async function getLeadEmailReadiness() {
+  const fromRaw=String(process.env.EMAIL_FROM||'').trim();
+  const fromMatch=fromRaw.match(/<\s*([^>\s]+@[^>\s]+)\s*>/)||fromRaw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const fromEmail=fromMatch?String(fromMatch[1]||fromMatch[0]).toLowerCase():'';
+  const domain=fromEmail.split('@')[1]||'';
+  const replyTo=String(process.env.EMAIL_REPLY_TO||fromEmail).trim();
+  if(!process.env.RESEND_API_KEY||!fromEmail) return {ready:false,from:fromEmail,replyTo,domain,reason:'RESEND_API_KEY or a valid EMAIL_FROM address is missing.'};
+  if(domain!=='autorevenueai.com'&&!domain.endsWith('.autorevenueai.com')) return {ready:false,from:fromEmail,replyTo,domain,reason:'The configured sender must use the verified autorevenueai.com domain.'};
+  try {
+    const response=await fetch('https://api.resend.com/domains',{headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,Accept:'application/json'},signal:AbortSignal.timeout(10000)});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok) return {ready:false,from:fromEmail,replyTo,domain,reason:'Resend domain verification could not be checked (HTTP '+response.status+').'};
+    const domains=Array.isArray(result.data)?result.data:[];
+    const verified=domains.find(item=>String(item.name||'').toLowerCase()===domain&&String(item.status||'').toLowerCase()==='verified');
+    return {ready:Boolean(verified),from:fromEmail,replyTo,domain,domainStatus:(domains.find(item=>String(item.name||'').toLowerCase()===domain)||{}).status||'not_found',reason:verified?'Sender domain verified.':('The '+domain+' sender domain is not verified in Resend.')};
+  } catch(error) {
+    return {ready:false,from:fromEmail,replyTo,domain,reason:'Could not reach Resend to verify the sender domain.'};
+  }
+}
+function escapeEmailHtml(value) {
+  return String(value||'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])).replace(/\r?\n/g,'<br>');
+}
+app.get('/api/leads/email-status', requireAuth, limited('lead-email-status',30,3600000), async (req,res) => {
+  const status=await getLeadEmailReadiness();
+  res.set('Cache-Control','no-store').json({ok:true,...status,individualApprovalRequired:true,automaticSending:false});
+});
+app.post('/api/leads/:id/send', requireAuth, limited('lead-outreach-send',10,3600000), async (req,res) => {
+  if(req.body?.approved!==true) return res.status(400).json({error:'Explicit approval is required for every individual email.'});
+  const current=(state.leads||[]).find(x=>x.id===req.params.id);
+  if(!current) return res.status(404).json({error:'Lead not found.'});
+  if(current.outreachSentAt||current.stage==='Contacted') return res.status(409).json({error:'This prospect is already marked as contacted. Duplicate sends are blocked.'});
+  const recipient=normalizeCustomerEmail(current.email);
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) return res.status(400).json({error:'Add and verify a public business email address before sending.'});
+  const draft=String(req.body?.draft||'').trim().slice(0,6000);
+  if(draft.length<20) return res.status(400).json({error:'Prepare and review the outreach draft before sending.'});
+  const readiness=await getLeadEmailReadiness();
+  if(!readiness.ready) return res.status(423).json({error:'Email sending is locked: '+readiness.reason,readiness});
+  const subjectMatch=draft.match(/^\s*subject(?:\s+line)?\s*:\s*(.+)$/im);
+  const subject=String(subjectMatch?.[1]||('A quick question for '+current.businessName)).trim().slice(0,180);
+  const body=subjectMatch?draft.replace(subjectMatch[0],'').trim():draft;
+  if(body.length<10) return res.status(400).json({error:'The email body is empty. Edit the draft and try again.'});
+  try {
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.EMAIL_FROM,to:[recipient],reply_to:readiness.replyTo,subject,text:body,html:'<div style="font-family:Arial,sans-serif;line-height:1.6">'+escapeEmailHtml(body)+'</div>'}),signal:AbortSignal.timeout(20000)});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok) return res.status(502).json({error:'Resend rejected the email (HTTP '+response.status+'). No sent status was recorded.'});
+    const sentAt=new Date().toISOString();
+    const next=structuredClone(state),lead=(next.leads||[]).find(x=>x.id===req.params.id);
+    if(!lead||lead.outreachSentAt) return res.status(409).json({error:'Lead changed while sending. Check the Resend activity log before retrying.'});
+    lead.outreachDraft=draft;
+    lead.stage='Contacted';
+    lead.outreachSentAt=sentAt;
+    lead.outreachSubject=subject;
+    lead.outreachProvider='Resend';
+    lead.outreachMessageId=String(result.id||'').slice(0,160);
+    lead.outreachApprovedAt=sentAt;
+    lead.updatedAt=sentAt;
+    next.activity.unshift({message:'Owner-approved outreach email sent to '+recipient+' for '+lead.businessName,at:sentAt});
+    await saveState(next);
+    res.status(200).json({ok:true,sent:true,lead,messageId:lead.outreachMessageId,from:readiness.from,to:recipient,subject,sentAt});
+  } catch(error) {
+    console.error('Lead outreach send failed:',error.message);
+    res.status(502).json({error:'Email delivery could not be confirmed. Check Resend activity before retrying.'});
+  }
+});
+
 app.post('/api/marketing/events', limited('marketing-events',120,3600000), async (req,res) => {
   const allowed=new Set(['page_view','demo_click','pricing_click','lead_form_view','lead_submit']);
   const eventName=String((req.body&&req.body.eventName)||'');
