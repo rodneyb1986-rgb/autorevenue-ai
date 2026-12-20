@@ -39,11 +39,20 @@
       (lead.outreachDraft?'<label>Outreach draft — review and edit<textarea rows="6" data-lead-draft="'+esc(lead.id)+'">'+esc(lead.outreachDraft)+'</textarea></label><button class="mini" type="button" data-lead-save-draft="'+esc(lead.id)+'">Save draft edits</button>':'')+
       '</div></article>').join('');
   }
+  async function loadMarketingMetrics() {
+    const box=$('#lead-funnel');if(!box)return;
+    try{
+      const data=await request('/api/marketing/metrics'),t=data.totals||{},w=data.last7Days||{};
+      const rows=[['Page views',t.pageViews||0],['CTA clicks',t.ctaClicks||0],['Form views',t.formViews||0],['Lead submissions',t.leadSubmissions||0],['Visitor-to-lead rate',t.conversionRatePercent==null?'—':t.conversionRatePercent+'%']];
+      box.innerHTML=rows.map(row=>'<article class="metric"><span>'+esc(row[0])+'</span><strong>'+esc(row[1])+'</strong></article>').join('')+
+        '<p class="muted">Last 7 days: '+esc(w.pageViews||0)+' page views · '+esc(w.leadSubmissions||0)+' submissions · '+esc(w.conversionRatePercent==null?'—':w.conversionRatePercent+'%')+' conversion rate. '+esc(data.window||'')+'</p>';
+    }catch(error){box.innerHTML='<p class="muted">Marketing metrics unavailable: '+esc(error.message)+'</p>';}
+  }
   async function loadLeads() {
     const box=$('#lead-list');if(!box)return;
     if(!token()){box.innerHTML='<div class="empty">Sign in to load the private prospect pipeline.</div>';return;}
     box.innerHTML='<div class="empty">Loading prospects…</div>';
-    try{const data=await request('/api/leads');leads=data.leads||[];renderLeads();}
+    try{const data=await request('/api/leads');leads=data.leads||[];renderLeads();loadMarketingMetrics();}
     catch(error){box.innerHTML='<div class="empty">'+esc(error.message)+'</div>';}
   }
   document.addEventListener('click', event => {
