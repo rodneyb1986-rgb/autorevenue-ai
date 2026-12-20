@@ -1792,6 +1792,21 @@ async function getLeadEmailReadiness() {
 function escapeEmailHtml(value) {
   return String(value||'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])).replace(/\r?\n/g,'<br>');
 }
+app.post('/api/leads/email-test', requireAuth, limited('lead-email-test',3,3600000), async (req,res) => {
+  if(req.body?.approved!==true) return res.status(400).json({error:'Explicit approval is required for the self-test.'});
+  const readiness=await getLeadEmailReadiness();
+  if(!readiness.ready) return res.status(423).json({error:'Email test is locked: '+readiness.reason,readiness});
+  try {
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.OUTREACH_FROM_EMAIL||process.env.EMAIL_FROM,to:[readiness.replyTo],reply_to:readiness.replyTo,subject:'AutoRevenue AI email setup test',text:'This is a test message confirming that AutoRevenue AI can send email through Resend. Replies should return to this inbox. No prospect outreach was sent.'}),signal:AbortSignal.timeout(20000)});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok) return res.status(502).json({error:'Resend rejected the test email (HTTP '+response.status+').'});
+    res.status(200).json({ok:true,sent:true,to:readiness.replyTo,from:readiness.from,messageId:String(result.id||'')});
+  } catch(error) {
+    console.error('Outreach self-test failed:',error.message);
+    res.status(502).json({error:'Could not confirm test email delivery. Check Resend activity before retrying.'});
+  }
+});
+
 app.get('/api/leads/email-status', requireAuth, limited('lead-email-status',30,3600000), async (req,res) => {
   const status=await getLeadEmailReadiness();
   res.set('Cache-Control','no-store').json({ok:true,...status,individualApprovalRequired:true,automaticSending:false});
