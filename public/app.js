@@ -3,7 +3,7 @@ const KEY='autorevenue_session';let serverLogs=[];let token=sessionStorage.getIt
 function money(n){return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(n)||0)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function headers(){return {'Content-Type':'application/json','Authorization':'Bearer '+token}}
-async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...headers(),...(opts.headers||{})}}),j=await r.json().catch(()=>({}));if(r.status===401){logoutLocal();throw Error('Session expired. Sign in again.')}if(!r.ok)throw Error(j.error||'Request failed');return j}
+async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...headers(),...(opts.headers||{})}}),j=await r.json().catch(()=>({}));if(r.status===401){logoutLocal();throw Error('Session expired. Sign in again.')}if(!r.ok)throw Error(j.error||('Request failed (HTTP '+r.status+' '+r.statusText+')'));return j}
 function showLogin(){$('#login-screen').classList.remove('hidden');$('#app').classList.add('hidden')}
 function showApp(){$('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden')}
 function logoutLocal(){token='';sessionStorage.removeItem(KEY);showLogin()}
