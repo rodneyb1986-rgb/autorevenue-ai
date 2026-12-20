@@ -23,6 +23,7 @@ const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode
 const { SITE: SEO_ARTICLE_SITE, REPOSITORY: SEO_ARTICLE_REPOSITORY, validateArticle, contentHash, updateSitemap, publishArticle } = require('./lib/seo-article-workflow');
 const { getSeoTier } = require('./lib/seo-tiers');
 const { validateHayspearManagerUrl, hayspearSandboxPublishGate } = require('./lib/hayspear-seo-guard');
+const { seedApprovedLamarProspects } = require('./lib/seed-lamar-prospects');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -3704,5 +3705,5 @@ async function ensureSeoServiceProducts() {
     console.log('SEO Super Agent five-tier catalogue synchronized.');
   } else console.log('SEO Super Agent service catalogue already current.');
 }
-initStorage().then(async () => { await ensureSeoServiceProducts(); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
+initStorage().then(async () => { await ensureSeoServiceProducts(); const seedResult = await seedApprovedLamarProspects(state, saveState); if (seedResult.added) console.log('Approved Lamar prospect drafts seeded: ' + seedResult.added); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });
