@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { TARGETS: SEO_AUTO_PUBLISH_TARGETS, runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
 const { crawlWebsite } = require('./lib/seo-crawler');
 const { searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
-const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
+const { buildKeywordOpportunities, buildPageQueryOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
 
 const app = express();
@@ -1140,6 +1140,7 @@ app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60
     }
     const report=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
     report.keywordOpportunities=buildKeywordOpportunities(report);
+    report.pageQueryOpportunities=buildPageQueryOpportunities(report);
     const next=structuredClone(state);next.seoSearchConsoleReports=Array.isArray(next.seoSearchConsoleReports)?next.seoSearchConsoleReports:[];
     next.seoSearchConsoleReports.unshift(report);next.seoSearchConsoleReports=next.seoSearchConsoleReports.slice(0,30);
     await saveState(next);res.json({ok:true,report});
@@ -1602,6 +1603,7 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
    }
    gsc=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
    gsc.keywordOpportunities=buildKeywordOpportunities(gsc);
+   gsc.pageQueryOpportunities=buildPageQueryOpportunities(gsc);
   }catch(error){
    dataGaps.push('Google Search Console refresh failed: '+String(error.message||'unknown error').slice(0,220));
    gsc=(state.seoSearchConsoleReports||[]).find(item=>{try{const p=String(item.siteUrl||'');return (p.startsWith('sc-domain:')?p.slice(10):new URL(p).hostname).toLowerCase().replace(/^www\./,'')==='autorevenueai.com'}catch{return false}})||null;
