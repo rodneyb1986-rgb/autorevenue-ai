@@ -3,6 +3,7 @@
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const token = () => sessionStorage.getItem('autorevenue_session') || '';
   let leads = [];
+  let emailReadiness = null;
   async function request(url, options={}) {
     const response = await fetch(url, { ...options, headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+token(), ...(options.headers||{}) } });
     const data = await response.json().catch(() => ({}));
@@ -14,6 +15,14 @@
     const list=items=>'<ul>'+((items||[]).map(item=>'<li>'+esc(item)+'</li>').join('')||'<li>None supplied.</li>')+'</ul>';
     box.innerHTML='<article class="record"><div><strong>Ideal customer profile</strong><p>'+esc(plan.idealCustomerProfile)+'</p><strong>Buying signals</strong>'+list(plan.buyingSignals)+'<strong>Disqualifiers</strong>'+list(plan.disqualifiers)+'<strong>Suggested offer angle</strong><p>'+esc(plan.firstOfferAngle)+'</p><strong>Qualification checklist</strong>'+list(plan.qualificationChecklist)+'<strong>Data cautions</strong>'+list(plan.dataCautions)+'</div></article>'+
       '<article class="record"><div><strong>Free public-search queries</strong><p class="muted">Open each query, verify the business and evidence, then add it below. These are search suggestions, not confirmed prospects.</p>'+((plan.searchQueries||[]).map(item=>'<p><a target="_blank" rel="noopener noreferrer" href="https://www.google.com/search?q='+encodeURIComponent(item.query)+'">'+esc(item.label)+': '+esc(item.query)+'</a></p>').join(''))+'</div></article>';
+  }
+  async function loadEmailReadiness() {
+    const box=$('#lead-email-status');if(!box)return;
+    try{
+      emailReadiness=await request('/api/leads/email-status');
+      box.className='notice '+(emailReadiness.ready?'success':'warning');
+      box.textContent=emailReadiness.ready?'Ready to send from '+emailReadiness.from+' · replies to '+emailReadiness.replyTo+'. Domain '+emailReadiness.domain+' is verified in Resend.':'Sending locked: '+(emailReadiness.reason||'Email configuration is incomplete.')+(emailReadiness.from?' Sender configured as '+emailReadiness.from+'.':'');
+    }catch(error){emailReadiness=null;box.className='notice warning';box.textContent='Could not verify email readiness: '+error.message;}
   }
   function renderLeads() {
     const dueDate=new Date().toISOString().slice(0,10);
@@ -36,7 +45,7 @@
       '<div class="form-grid lead-controls"><label>Stage<select data-lead-stage="'+esc(lead.id)+'">'+stages.map(stage=>'<option '+(lead.stage===stage?'selected':'')+'>'+stage+'</option>').join('')+'</select></label><label>Next follow-up<input type="date" data-lead-followup="'+esc(lead.id)+'" value="'+esc(lead.nextFollowUp||'')+'"></label></div>'+
       '<label>Notes<textarea rows="2" data-lead-notes="'+esc(lead.id)+'">'+esc(lead.notes||'')+'</textarea></label>'+
       '<div class="button-row"><button class="btn secondary" type="button" data-lead-draft-button="'+esc(lead.id)+'">Prepare outreach draft</button><span class="muted" data-lead-status="'+esc(lead.id)+'">Draft only · not sent</span></div>'+
-      (lead.outreachDraft?'<label>Outreach draft — review and edit<textarea rows="6" data-lead-draft="'+esc(lead.id)+'">'+esc(lead.outreachDraft)+'</textarea></label><button class="mini" type="button" data-lead-save-draft="'+esc(lead.id)+'">Save draft edits</button>':'')+
+      (lead.outreachDraft?'<label>Outreach draft — review and edit<textarea rows="6" data-lead-draft="'+esc(lead.id)+'">'+esc(lead.outreachDraft)+'</textarea></label><button class="mini" type="button" data-lead-save-draft="'+esc(lead.id)+'">Save draft edits</button>'+(lead.outreachSentAt?'<p class="notice success">Sent '+esc(new Date(lead.outreachSentAt).toLocaleString())+' · Resend ID '+esc(lead.outreachMessageId||'recorded')+'</p>':(lead.email?'<button class="btn primary" type="button" data-lead-send="'+esc(lead.id)+'">Review &amp; approve email send</button>':'<p class="muted">Add a verified public business email to enable sending.</p>')):'')+
       '</div></article>').join('');
   }
   async function loadMarketingMetrics() {
@@ -52,7 +61,7 @@
     const box=$('#lead-list');if(!box)return;
     if(!token()){box.innerHTML='<div class="empty">Sign in to load the private prospect pipeline.</div>';return;}
     box.innerHTML='<div class="empty">Loading prospects…</div>';
-    try{const data=await request('/api/leads');leads=data.leads||[];renderLeads();loadMarketingMetrics();}
+    try{const data=await request('/api/leads');leads=data.leads||[];renderLeads();loadMarketingMetrics();loadEmailReadiness();}
     catch(error){box.innerHTML='<div class="empty">'+esc(error.message)+'</div>';}
   }
   document.addEventListener('click', event => {
@@ -66,6 +75,8 @@
     if(draft)makeDraft(draft.dataset.leadDraftButton,draft);
     const saveDraft=event.target.closest('[data-lead-save-draft]');
     if(saveDraft)persistDraft(saveDraft.dataset.leadSaveDraft,saveDraft);
+    const send=event.target.closest('[data-lead-send]');
+    if(send)sendLeadEmail(send.dataset.leadSend,send);
   });
   document.addEventListener('change', async event => {
     const el=event.target;
@@ -97,6 +108,21 @@
     button.disabled=true;
     try{const data=await request('/api/leads/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({outreachDraft:field.value})});const index=leads.findIndex(x=>x.id===id);if(index>=0)leads[index]=data.lead;const status=$('[data-lead-status="'+CSS.escape(id)+'"]');if(status)status.textContent='Draft saved · not sent';}
     catch(error){alert(error.message);}
+    finally{button.disabled=false;}
+  }
+  async function sendLeadEmail(id,button) {
+    const lead=leads.find(x=>x.id===id),field=$('[data-lead-draft="'+CSS.escape(id)+'"]');
+    if(!lead||!field)return;
+    const draft=field.value.trim();
+    if(!emailReadiness?.ready){await loadEmailReadiness();if(!emailReadiness?.ready){alert(emailReadiness?.reason||'Email sending is not ready.');return;}}
+    const confirmed=window.confirm('Send this email only after reviewing the full draft above.\n\nFrom: '+emailReadiness.from+'\nTo: '+lead.email+'\n\nApprove and send this one email now?');
+    if(!confirmed)return;
+    button.disabled=true;const status=$('[data-lead-status="'+CSS.escape(id)+'"]');if(status)status.textContent='Sending approved email…';
+    try{
+      const data=await request('/api/leads/'+encodeURIComponent(id)+'/send',{method:'POST',body:JSON.stringify({approved:true,draft})});
+      const index=leads.findIndex(x=>x.id===id);if(index>=0)leads[index]=data.lead;
+      renderLeads();alert('Email sent to '+data.to+' from '+data.from+'.');
+    }catch(error){if(status)status.textContent=error.message;else alert(error.message);}
     finally{button.disabled=false;}
   }
   async function makeDraft(id,button) {
