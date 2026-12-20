@@ -1775,7 +1775,7 @@ async function getLeadEmailReadiness() {
   const replyTo=String(process.env.EMAIL_REPLY_TO||'').trim();
   const postalAddress=String(process.env.OUTREACH_POSTAL_ADDRESS||'').trim();
   if(!process.env.RESEND_API_KEY||!fromEmail) return {ready:false,from:fromEmail,replyTo,domain,reason:'RESEND_API_KEY or a valid EMAIL_FROM address is missing.'};
-  if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(replyTo)) return {ready:false,from:fromEmail,replyTo,domain,reason:'Set EMAIL_REPLY_TO to a monitored inbox that can receive replies and opt-out requests.'};
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) return {ready:false,from:fromEmail,replyTo,domain,reason:'Set EMAIL_REPLY_TO to a monitored inbox that can receive replies and opt-out requests.'};
   if(postalAddress.length<10) return {ready:false,from:fromEmail,replyTo,domain,reason:'Set OUTREACH_POSTAL_ADDRESS to AutoRevenue AI’s valid physical mailing address before sending commercial outreach.'};
   if(domain!=='autorevenueai.com'&&!domain.endsWith('.autorevenueai.com')) return {ready:false,from:fromEmail,replyTo,domain,reason:'The configured sender must use the verified autorevenueai.com domain.'};
   try {
