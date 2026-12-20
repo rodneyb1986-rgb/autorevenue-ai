@@ -2067,6 +2067,19 @@ app.post('/api/agent/chat/feedback', requireAuth, limited('agent-chat-feedback',
   res.json({ ok: true, recorded: true });
 });
 
+app.put('/api/settings', requireAuth, limited('settings-write', 120, 60 * 1000), async (req, res) => {
+  try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ error: 'Invalid settings data.' });
+    const next = structuredClone(state);
+    next.settings = req.body;
+    await saveState(next);
+    res.json({ ok: true, updatedAt: new Date().toISOString(), settings: state.settings });
+  } catch (error) {
+    console.error('Settings save failed:', error.message);
+    res.status(500).json({ error: 'Could not save settings.' });
+  }
+});
+
 app.get('/api/state', requireAuth, (req, res) => res.json(state));
 app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
   try {
