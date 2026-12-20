@@ -1768,7 +1768,7 @@ app.post('/api/leads/:id/draft', requireAuth, requireDepartmentLevel('leads',1),
   }catch(error){console.error('Lead outreach draft failed:',error.message);res.status(502).json({error:'Could not generate the outreach draft. '+String(error.message||'').slice(0,240)});}
 });
 async function getLeadEmailReadiness() {
-  const fromRaw=String(process.env.EMAIL_FROM||'').trim();
+  const fromRaw=String(process.env.OUTREACH_FROM_EMAIL||process.env.EMAIL_FROM||'').trim();
   const fromMatch=fromRaw.match(/<\s*([^>\s]+@[^>\s]+)\s*>/)||fromRaw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   const fromEmail=fromMatch?String(fromMatch[1]||fromMatch[0]).toLowerCase():'';
   const domain=fromEmail.split('@')[1]||'';
@@ -1812,7 +1812,7 @@ app.post('/api/leads/:id/send', requireAuth, limited('lead-outreach-send',10,360
   const body=subjectMatch?draft.replace(subjectMatch[0],'').trim():draft;
   if(body.length<10) return res.status(400).json({error:'The email body is empty. Edit the draft and try again.'});
   try {
-    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.EMAIL_FROM,to:[recipient],reply_to:readiness.replyTo,subject,text:[body,'','AutoRevenue AI',process.env.OUTREACH_POSTAL_ADDRESS,'','To stop receiving emails from AutoRevenue AI, reply with "unsubscribe".'].join('\n'),html:'<div style="font-family:Arial,sans-serif;line-height:1.6">'+escapeEmailHtml(body)+'</div><hr><p style="font-size:12px;color:#555">AutoRevenue AI<br>'+escapeEmailHtml(process.env.OUTREACH_POSTAL_ADDRESS)+'<br>To stop receiving emails from AutoRevenue AI, reply with &quot;unsubscribe&quot;.</p>'}),signal:AbortSignal.timeout(20000)});
+    const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.OUTREACH_FROM_EMAIL||process.env.EMAIL_FROM,to:[recipient],reply_to:readiness.replyTo,subject,text:[body,'','AutoRevenue AI',process.env.OUTREACH_POSTAL_ADDRESS,'','To stop receiving emails from AutoRevenue AI, reply with "unsubscribe".'].join('\n'),html:'<div style="font-family:Arial,sans-serif;line-height:1.6">'+escapeEmailHtml(body)+'</div><hr><p style="font-size:12px;color:#555">AutoRevenue AI<br>'+escapeEmailHtml(process.env.OUTREACH_POSTAL_ADDRESS)+'<br>To stop receiving emails from AutoRevenue AI, reply with &quot;unsubscribe&quot;.</p>'}),signal:AbortSignal.timeout(20000)});
     const result=await response.json().catch(()=>({}));
     if(!response.ok) return res.status(502).json({error:'Resend rejected the email (HTTP '+response.status+'). No sent status was recorded.'});
     const sentAt=new Date().toISOString();
