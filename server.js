@@ -42,7 +42,7 @@ const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:
 const DEFAULT_SEO_AUTOMATION_SETTINGS = Object.freeze({audit:2,keywords:2,searchConsole:2,competitors:2,technical:2,onPage:2,content:2,localLinks:2,growth:2,monitoring:2});
 const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({"masterEnabled":true,"departments":{"seo":2,"content":3,"social":2,"leads":1,"revenue":3,"email":0},"seoFunctions":DEFAULT_SEO_AUTOMATION_SETTINGS});
 const DEFAULT_STATE = {
-  agentConversations: [], agentLearning: [], agentRuns: [], leads: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], seoOnPageReports: [], seoLocalReports: [], seoContentDrafts: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
+  agentConversations: [], agentLearning: [], agentRuns: [], leads: [], marketingEvents: [], opportunities: [], campaigns: [], content: [], revenue: [], approvals: [], automationRuns: [], agentTasks: [], aiUsage: [], optimizationReports: [], golfOpportunities: [], products: [], orders: [], subscriptions: [], customerLoginTokens: [], customerSessions: [], seoAudits: [], seoSearchConsoleReports: [], seoPageSpeedReports: [], seoCompetitorReports: [], seoStrategyReports: [], seoKeywordResearchReports: [], seoOnPageReports: [], seoLocalReports: [], seoContentDrafts: [], clientIntakeInvites: [], clientIntakes: [], googleOAuth: null,
   settings: { niche: '', monthlyGoal: 500, autonomy: 'approval', automation: structuredClone(DEFAULT_AUTOMATION_SETTINGS), strategies: ['affiliate', 'digital-products', 'lead-generation', 'content'] },
   activity: []
 };
@@ -166,7 +166,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
-const STATE_LISTS = ['agentConversations', 'agentLearning', 'agentRuns', 'leads', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'seoOnPageReports', 'seoLocalReports', 'seoContentDrafts', 'clientIntakeInvites', 'clientIntakes', 'activity'];
+const STATE_LISTS = ['agentConversations', 'agentLearning', 'agentRuns', 'leads', 'marketingEvents', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'seoOnPageReports', 'seoLocalReports', 'seoContentDrafts', 'clientIntakeInvites', 'clientIntakes', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { validateAgentPlan } = require('./lib/agent-plan');
@@ -1767,6 +1767,49 @@ app.post('/api/leads/:id/draft', requireAuth, requireDepartmentLevel('leads',1),
     await saveState(next);await recordAIUsage(completion,'Lead outreach draft');res.json({ok:true,lead:saved,sent:false,externalActions:0});
   }catch(error){console.error('Lead outreach draft failed:',error.message);res.status(502).json({error:'Could not generate the outreach draft. '+String(error.message||'').slice(0,240)});}
 });
+app.post('/api/marketing/events', limited('marketing-events',120,3600000), async (req,res) => {
+  const allowed=new Set(['page_view','demo_click','pricing_click','lead_form_view','lead_submit']);
+  const eventName=String((req.body&&req.body.eventName)||'');
+  if(!allowed.has(eventName))return res.status(400).json({error:'Unsupported marketing event.'});
+  const event={id:crypto.randomUUID(),eventName,pagePath:String((req.body&&req.body.pagePath)||'/').slice(0,200),referrerHost:String((req.body&&req.body.referrerHost)||'').slice(0,160),utmSource:String((req.body&&req.body.utmSource)||'').slice(0,120),utmMedium:String((req.body&&req.body.utmMedium)||'').slice(0,120),utmCampaign:String((req.body&&req.body.utmCampaign)||'').slice(0,160),createdAt:new Date().toISOString()};
+  const next=structuredClone(state);next.marketingEvents=Array.isArray(next.marketingEvents)?next.marketingEvents:[];
+  next.marketingEvents.unshift(event);next.marketingEvents=next.marketingEvents.slice(0,500);
+  await saveState(next);res.status(202).json({ok:true});
+});
+app.post('/api/public/leads', limited('public-lead-intake',12,3600000), async (req,res) => {
+  const body=req.body||{};
+  if(String(body.websiteTrap||'').trim())return res.json({ok:true,message:'Thank you. Your request has been received.'});
+  const businessName=String(body.businessName||'').trim().slice(0,160);
+  const contactName=String(body.contactName||'').trim().slice(0,120);
+  const email=normalizeCustomerEmail(body.email);
+  const website=String(body.website||'').trim().slice(0,2048);
+  const interest=String(body.interest||'').trim().slice(0,1200);
+  const consent=body.consent===true;
+  if(businessName.length<2||contactName.length<2||!/^\S+@\S+\.\S+$/.test(email)||!consent)return res.status(400).json({error:'Enter your business, contact name, valid email and consent to be contacted about this request.'});
+  if(website){try{const u=new URL(website);if(!['http:','https:'].includes(u.protocol))throw new Error();}catch{return res.status(400).json({error:'Enter a valid website URL or leave it blank.'});}}
+  const next=structuredClone(state);next.leads=Array.isArray(next.leads)?next.leads:[];
+  const duplicate=next.leads.find(x=>String(x.email||'').toLowerCase()===email&&String(x.businessName||'').toLowerCase()===businessName.toLowerCase());
+  if(!duplicate){
+    const now=new Date().toISOString();
+    next.leads.unshift({id:crypto.randomUUID(),businessName,contactName,email,website,phone:'',niche:'Inbound inquiry',source:'AutoRevenue AI website',sourceUrl:String(body.pageUrl||'').slice(0,2048),evidence:interest,fitScore:100,stage:'New',nextFollowUp:'',notes:'Inbound request. Consent recorded at '+now+'.',outreachDraft:'',consent:true,consentAt:now,utmSource:String(body.utmSource||'').slice(0,120),utmMedium:String(body.utmMedium||'').slice(0,120),utmCampaign:String(body.utmCampaign||'').slice(0,160),createdAt:now,updatedAt:now});
+    next.leads=next.leads.slice(0,500);
+    next.activity.unshift({message:'New consent-based website inquiry received from '+businessName,at:now});
+  }
+  next.marketingEvents=Array.isArray(next.marketingEvents)?next.marketingEvents:[];
+  next.marketingEvents.unshift({id:crypto.randomUUID(),eventName:'lead_submit',pagePath:'/ ',referrerHost:'',utmSource:String(body.utmSource||'').slice(0,120),utmMedium:String(body.utmMedium||'').slice(0,120),utmCampaign:String(body.utmCampaign||'').slice(0,160),createdAt:new Date().toISOString()});
+  next.marketingEvents=next.marketingEvents.slice(0,500);
+  await saveState(next);res.status(202).json({ok:true,message:'Thank you. Your request has been received.'});
+});
+app.get('/api/marketing/metrics', requireAuth, (req,res) => {
+  const events=(state.marketingEvents||[]).slice(0,500);
+  const count=name=>events.filter(x=>x.eventName===name).length;
+  const pageViews=count('page_view'),submissions=count('lead_submit');
+  const recent=events.filter(x=>Date.parse(x.createdAt)>Date.now()-7*86400000);
+  const recentPageViews=recent.filter(x=>x.eventName==='page_view').length;
+  const recentSubmissions=recent.filter(x=>x.eventName==='lead_submit').length;
+  res.set('Cache-Control','no-store').json({ok:true,window:'latest 500 stored events; recent metrics are last 7 days within that sample',totals:{pageViews,ctaClicks:count('demo_click')+count('pricing_click'),formViews:count('lead_form_view'),leadSubmissions:submissions,conversionRatePercent:pageViews?Number((submissions/pageViews*100).toFixed(2)):null},last7Days:{pageViews:recentPageViews,leadSubmissions:recentSubmissions,conversionRatePercent:recentPageViews?Number((recentSubmissions/recentPageViews*100).toFixed(2)):null},leads:{total:(state.leads||[]).length,qualified:(state.leads||[]).filter(x=>['Qualified','Draft ready','Contacted','Replied','Won'].includes(x.stage)).length,won:(state.leads||[]).filter(x=>x.stage==='Won').length}});
+});
+
 
 
 
@@ -2163,7 +2206,7 @@ app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({ error: 'Invalid workspace data.' });
     const incoming = cleanState(req.body);
     // Browser state saves must never overwrite records owned by server-side workflows.
-    const serverOwned = ['agentConversations', 'agentLearning', 'agentRuns', 'leads', 'automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports'];
+    const serverOwned = ['agentConversations', 'agentLearning', 'agentRuns', 'leads', 'marketingEvents', 'automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports'];
     for (const key of serverOwned) incoming[key] = state[key];
     incoming.googleOAuth = state.googleOAuth;
     await saveState(incoming); res.json({ ok: true, updatedAt: new Date().toISOString() });
