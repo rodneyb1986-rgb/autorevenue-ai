@@ -106,10 +106,10 @@
     finally{button.disabled=false;}
   }
   $('#lead-create-form')?.addEventListener('submit',async event=>{
-    event.preventDefault();const button=event.currentTarget.querySelector('button[type="submit"]'),status=$('#lead-create-status');
+    event.preventDefault();const form=event.currentTarget,button=form.querySelector('button[type="submit"]'),status=$('#lead-create-status');
     const payload={businessName:$('#lead-business').value,website:$('#lead-website').value,email:$('#lead-email').value,contactName:$('#lead-contact').value,phone:$('#lead-phone').value,niche:$('#lead-niche').value,source:$('#lead-source').value,sourceUrl:$('#lead-source-url').value,fitScore:Number($('#lead-fit').value),evidence:$('#lead-evidence').value};
     button.disabled=true;status.textContent='Saving prospect…';
-    try{const data=await request('/api/leads',{method:'POST',body:JSON.stringify(payload)});leads.unshift(data.lead);renderLeads();event.currentTarget.reset();$('#lead-fit').value='50';status.textContent='Prospect saved.';}
+    try{const data=await request('/api/leads',{method:'POST',body:JSON.stringify(payload)});leads.unshift(data.lead);renderLeads();form.reset();$('#lead-fit').value='50';status.textContent='Prospect saved.';}
     catch(error){status.textContent=error.message;}
     finally{button.disabled=false;}
   });
