@@ -178,3 +178,9 @@ test('customer AI controls are stored per customer and enforced server-side', ()
   assert.match(server, /const effective=Math\.min\(parent,customerLevel,child\)/);
   assert.match(server, /req\.customerAutonomyMode='approval'/);
 });
+
+test('customer automation settings cannot raise the global SEO permission ceiling', () => {
+  assert.match(server, /Math\.min\(Number\(row\.seo_level\),Number\(global\.departments\?\.seo\?\?2\)\)/);
+  assert.match(server, /typeof masterEnabled!=='boolean'/);
+  assert.match(server, /level<0\|\|level>4/);
+});
