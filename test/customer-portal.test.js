@@ -97,3 +97,15 @@ test('SEO Super Agent guide is linked from the portal and explains evidence and 
   assert.match(guide, /does not automatically publish/i);
   assert.match(guide, /coverage/i);
 });
+
+test('customer portal lets authenticated customers export their own workspace data', () => {
+  assert.match(html, /id=["']export-workspace["']/);
+  assert.match(html, /id=["']workspace-export-status["'][^>]*aria-live=["']polite["']/);
+  assert.match(script, /async function exportCustomerWorkspace/);
+  assert.match(script, /api\(['"]\/api\/customer\/account['"]\)/);
+  assert.match(script, /api\(['"]\/api\/customer\/seo\/projects['"]\)/);
+  assert.match(script, /\/api\/customer\/seo\/projects\/.*\/reports/);
+  assert.match(script, /autorevenue-ai-customer-workspace/);
+  assert.match(script, /URL\.createObjectURL/);
+  assert.match(script, /button\.disabled=true/);
+});
