@@ -8,11 +8,11 @@ on:
       - autorevenue-ai-3.0-test
       - reconcile/test-production-integration-2026-12-07
       - autorevenue-2.1-hardening
-      - autorevenue-ai-3.0-test
   pull_request:
     branches:
       - main
       - autorevenue-ai-2.0-test
+      - autorevenue-ai-3.0-test
       - reconcile/test-production-integration-2026-12-07
 
 jobs:
