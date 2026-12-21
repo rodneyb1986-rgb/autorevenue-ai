@@ -134,7 +134,7 @@ test('workspace export downloads only the signed-in customer API response data',
     setTimeout: callback => callback()
   };
   const start = script.indexOf('async function exportCustomerWorkspace(button){');
-  const end = script.indexOf('function activatePortalTab(id){', start);
+  const end = script.indexOf('\n}\nasync function loadAutomationSettings(){', start) + 2;
   assert.ok(start >= 0 && end > start, 'workspace export function must be present');
   vm.runInNewContext(script.slice(start, end) + '\nglobalThis.__testExport = exportCustomerWorkspace;', context);
   const button = { textContent: 'Download my workspace data', disabled: false };
@@ -154,4 +154,33 @@ test('workspace export downloads only the signed-in customer API response data',
   assert.equal(button.disabled, false);
   assert.equal(button.textContent, 'Download my workspace data');
   assert.equal(messages.at(-1)[0], 'workspace-export-status');
+});
+
+test('customer portal exposes a private AI control center with approval-first controls', () => {
+  assert.match(html, /data-portal-tab=["']portal-automation["']/);
+  assert.match(html, /id=["']customer-automation-enabled["']/);
+  assert.match(html, /id=["']customer-automation-level["']/);
+  assert.match(html, /id=["']customer-automation-save["']/);
+  assert.match(html, /Approval required/);
+  assert.match(script, /api\(['"]\/api\/customer\/automation\/settings['"]\)/);
+  assert.match(script, /async function loadAutomationSettings/);
+  assert.match(script, /approval is still required/i);
+});
+
+test('customer AI controls are stored per customer and enforced server-side', () => {
+  assert.match(server, /CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings/);
+  assert.match(server, /customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers\(id\) ON DELETE CASCADE/);
+  assert.match(server, /CHECK \(seo_level BETWEEN 0 AND 4\)/);
+  assert.match(server, /CHECK \(autonomy_mode = 'approval'\)/);
+  assert.match(server, /app\.get\('\/api\/customer\/automation\/settings', customerSession/);
+  assert.match(server, /app\.put\('\/api\/customer\/automation\/settings', customerSession/);
+  assert.match(server, /SELECT master_enabled,seo_level FROM autorevenue_ai_customer_automation_settings WHERE customer_id=\$1/);
+  assert.match(server, /const effective=Math\.min\(parent,customerLevel,child\)/);
+  assert.match(server, /req\.customerAutonomyMode='approval'/);
+});
+
+test('customer automation settings cannot raise the global SEO permission ceiling', () => {
+  assert.match(server, /Math\.min\(Number\(row\.seo_level\),Number\(global\.departments\?\.seo\?\?2\)\)/);
+  assert.match(server, /typeof masterEnabled!=='boolean'/);
+  assert.match(server, /level<0\|\|level>4/);
 });
