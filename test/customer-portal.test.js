@@ -134,7 +134,7 @@ test('workspace export downloads only the signed-in customer API response data',
     setTimeout: callback => callback()
   };
   const start = script.indexOf('async function exportCustomerWorkspace(button){');
-  const end = script.indexOf('\\n}\\nasync function loadAutomationSettings(){', start) + 2;
+  const end = script.indexOf('\n}\nasync function loadAutomationSettings(){', start) + 2;
   assert.ok(start >= 0 && end > start, 'workspace export function must be present');
   vm.runInNewContext(script.slice(start, end) + '\nglobalThis.__testExport = exportCustomerWorkspace;', context);
   const button = { textContent: 'Download my workspace data', disabled: false };
