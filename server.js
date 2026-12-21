@@ -25,6 +25,7 @@ const { getSeoTier } = require('./lib/seo-tiers');
 const { validateHayspearManagerUrl, hayspearSandboxPublishGate } = require('./lib/hayspear-seo-guard');
 const { seedApprovedLamarProspects } = require('./lib/seed-lamar-prospects');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
+const { createWorker } = require('./lib/worker-runtime');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -267,6 +268,7 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_projects_v3 (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, goal text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','completed','archived')), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_project_tasks_v3 (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), project_id uuid NOT NULL REFERENCES autorevenue_ai_projects_v3(id) ON DELETE CASCADE, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, title text NOT NULL, description text NOT NULL DEFAULT '', agent_key text NOT NULL DEFAULT 'project_manager', priority text NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high','urgent')), status text NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','planned','running','waiting_approval','completed','failed','cancelled')), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_project_events_v3 (id bigserial PRIMARY KEY, project_id uuid NOT NULL REFERENCES autorevenue_ai_projects_v3(id) ON DELETE CASCADE, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, event_type text NOT NULL, message text NOT NULL, details jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("ALTER TABLE autorevenue_ai_project_tasks_v3 ADD COLUMN IF NOT EXISTS result_json jsonb");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_v3_tasks_idx ON autorevenue_ai_project_tasks_v3(customer_id,project_id,status,created_at DESC)");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_v3_events_idx ON autorevenue_ai_project_events_v3(customer_id,project_id,created_at DESC)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
@@ -811,9 +813,9 @@ app.get('/api/customer/seo/google/properties', customerSession, requireSeoFuncti
   } catch(error) { res.status(400).json({error:String(error.message||'Could not load Search Console properties').slice(0,350)}); }
 });
 // AutoRevenue AI 3.0: tenant-isolated project and task workspace.
-app.get('/api/customer/v3/workspace',customerSession,async(req,res)=>{try{const t=await customerSeoTenant(req.customerEmail);const p=await pool.query("SELECT p.id,p.name,p.goal,p.description,p.status,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_project_tasks_v3 x WHERE x.project_id=p.id AND x.customer_id=p.customer_id) task_count,(SELECT count(*)::int FROM autorevenue_ai_project_tasks_v3 x WHERE x.project_id=p.id AND x.customer_id=p.customer_id AND x.status IN ('queued','planned','running','waiting_approval')) open_task_count FROM autorevenue_ai_projects_v3 p WHERE p.customer_id=$1 ORDER BY p.updated_at DESC LIMIT 100",[t.id]);const tasks=await pool.query("SELECT x.id,x.project_id,x.title,x.description,x.agent_key,x.priority,x.status,x.created_at,p.name project_name FROM autorevenue_ai_project_tasks_v3 x JOIN autorevenue_ai_projects_v3 p ON p.id=x.project_id AND p.customer_id=x.customer_id WHERE x.customer_id=$1 ORDER BY x.created_at DESC LIMIT 100",[t.id]);const events=await pool.query("SELECT id,project_id,message,event_type,created_at FROM autorevenue_ai_project_events_v3 WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 40",[t.id]);res.set('Cache-Control','no-store').json({ok:true,projects:p.rows,tasks:tasks.rows,events:events.rows,worker:{alwaysOn:false,message:'Project planning and tracking are active. Continuous background execution requires a separately approved always-on worker.'}})}catch(e){console.error('v3 workspace:',e.message);res.status(503).json({error:'Project workspace unavailable.'})}});
+app.get('/api/customer/v3/workspace',customerSession,async(req,res)=>{try{const t=await customerSeoTenant(req.customerEmail);const p=await pool.query("SELECT p.id,p.name,p.goal,p.description,p.status,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_project_tasks_v3 x WHERE x.project_id=p.id AND x.customer_id=p.customer_id) task_count,(SELECT count(*)::int FROM autorevenue_ai_project_tasks_v3 x WHERE x.project_id=p.id AND x.customer_id=p.customer_id AND x.status IN ('queued','planned','running','waiting_approval')) open_task_count FROM autorevenue_ai_projects_v3 p WHERE p.customer_id=$1 ORDER BY p.updated_at DESC LIMIT 100",[t.id]);const tasks=await pool.query("SELECT x.id,x.project_id,x.title,x.description,x.agent_key,x.priority,x.status,x.created_at,p.name project_name FROM autorevenue_ai_project_tasks_v3 x JOIN autorevenue_ai_projects_v3 p ON p.id=x.project_id AND p.customer_id=x.customer_id WHERE x.customer_id=$1 ORDER BY x.created_at DESC LIMIT 100",[t.id]);const events=await pool.query("SELECT id,project_id,message,event_type,created_at FROM autorevenue_ai_project_events_v3 WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 40",[t.id]);res.set('Cache-Control','no-store').json({ok:true,projects:p.rows,tasks:tasks.rows,events:events.rows,worker:{alwaysOn:false,queue:'durable',message:'Agent task preparation runs on the application scheduler when the service is awake. Guaranteed 24/7 execution requires a separately approved always-on worker.'}})}catch(e){console.error('v3 workspace:',e.message);res.status(503).json({error:'Project workspace unavailable.'})}});
 app.post('/api/customer/v3/projects',customerSession,limited('v3-project-create',20,3600000),async(req,res)=>{try{const t=await customerSeoTenant(req.customerEmail),name=String(req.body?.name||'').trim().slice(0,120),goal=String(req.body?.goal||'').trim().slice(0,2000),description=String(req.body?.description||'').trim().slice(0,5000);if(name.length<2||goal.length<5)return res.status(400).json({error:'Enter a project name and a goal of at least five characters.'});const n=await pool.query("SELECT count(*)::int n FROM autorevenue_ai_projects_v3 WHERE customer_id=$1 AND status<>'archived'",[t.id]);if(n.rows[0].n>=20)return res.status(409).json({error:'Beta limit: 20 active projects.'});const p=await pool.query('INSERT INTO autorevenue_ai_projects_v3(customer_id,name,goal,description) VALUES($1,$2,$3,$4) RETURNING *',[t.id,name,goal,description]);await pool.query("INSERT INTO autorevenue_ai_project_events_v3(project_id,customer_id,event_type,message) VALUES($1,$2,'project.created',$3)",[p.rows[0].id,t.id,'Project created: '+name]);res.status(201).json({ok:true,project:p.rows[0]})}catch(e){console.error('v3 project create:',e.message);res.status(503).json({error:'Could not create project.'})}});
-app.post('/api/customer/v3/projects/:id/tasks',customerSession,limited('v3-task-create',60,3600000),async(req,res)=>{try{const t=await customerSeoTenant(req.customerEmail),title=String(req.body?.title||'').trim().slice(0,180),desc=String(req.body?.description||'').trim().slice(0,4000),agent=String(req.body?.agentKey||'project_manager'),priority=['low','normal','high','urgent'].includes(req.body?.priority)?req.body.priority:'normal',agents=['project_manager','research','seo','content','social','lead_generation','revenue_intelligence','developer','quality_assurance'];if(title.length<3)return res.status(400).json({error:'Task title must contain at least three characters.'});if(!agents.includes(agent))return res.status(400).json({error:'Unsupported agent.'});const p=await pool.query("SELECT id,status FROM autorevenue_ai_projects_v3 WHERE id=$1 AND customer_id=$2",[req.params.id,t.id]);if(!p.rowCount)return res.status(404).json({error:'Project not found.'});if(p.rows[0].status!=='active')return res.status(409).json({error:'Resume the project before adding tasks.'});const x=await pool.query('INSERT INTO autorevenue_ai_project_tasks_v3(project_id,customer_id,title,description,agent_key,priority) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[req.params.id,t.id,title,desc,agent,priority]);await pool.query("INSERT INTO autorevenue_ai_project_events_v3(project_id,customer_id,event_type,message,details) VALUES($1,$2,'task.queued',$3,$4::jsonb)",[req.params.id,t.id,'Task added: '+title,JSON.stringify({taskId:x.rows[0].id,agent,priority})]);await pool.query('UPDATE autorevenue_ai_projects_v3 SET updated_at=now() WHERE id=$1',[req.params.id]);res.status(201).json({ok:true,task:x.rows[0]})}catch(e){console.error('v3 task create:',e.message);res.status(503).json({error:'Could not add task.'})}});
+app.post('/api/customer/v3/projects/:id/tasks',customerSession,limited('v3-task-create',60,3600000),async(req,res)=>{const t=await customerSeoTenant(req.customerEmail),title=String(req.body?.title||'').trim().slice(0,180),desc=String(req.body?.description||'').trim().slice(0,4000),agent=String(req.body?.agentKey||'project_manager'),priority=['low','normal','high','urgent'].includes(req.body?.priority)?req.body.priority:'normal',agents=['project_manager','research','seo','content','social','lead_generation','revenue_intelligence','developer','quality_assurance'];if(title.length<3)return res.status(400).json({error:'Task title must contain at least three characters.'});if(!agents.includes(agent))return res.status(400).json({error:'Unsupported agent.'});const db=await pool.connect();try{await db.query('BEGIN');const p=await db.query("SELECT id,status FROM autorevenue_ai_projects_v3 WHERE id=$1 AND customer_id=$2 FOR UPDATE",[req.params.id,t.id]);if(!p.rowCount){await db.query('ROLLBACK');return res.status(404).json({error:'Project not found.'});}if(p.rows[0].status!=='active'){await db.query('ROLLBACK');return res.status(409).json({error:'Resume the project before adding tasks.'});}const x=await db.query("INSERT INTO autorevenue_ai_project_tasks_v3(project_id,customer_id,title,description,agent_key,priority,status) VALUES($1,$2,$3,$4,$5,$6,'queued') RETURNING *",[req.params.id,t.id,title,desc,agent,priority]);await db.query("INSERT INTO autorevenue_ai_jobs(job_type,payload,dedupe_key,priority) VALUES('project.task.prepare',$1::jsonb,$2,$3)",[JSON.stringify({taskId:x.rows[0].id,customerId:t.id}), 'project-task:'+x.rows[0].id,({low:0,normal:1,high:2,urgent:3})[priority]]);await db.query("INSERT INTO autorevenue_ai_project_events_v3(project_id,customer_id,event_type,message,details) VALUES($1,$2,'task.queued',$3,$4::jsonb)",[req.params.id,t.id,'Task queued for agent preparation: '+title,JSON.stringify({taskId:x.rows[0].id,agent,priority})]);await db.query('UPDATE autorevenue_ai_projects_v3 SET updated_at=now() WHERE id=$1',[req.params.id]);await db.query('COMMIT');res.status(201).json({ok:true,task:x.rows[0],queued:true});}catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('v3 task create:',e.message);res.status(503).json({error:'Could not add task.'});}finally{db.release();}});
 app.patch('/api/customer/v3/projects/:id/status',customerSession,limited('v3-project-status',30,3600000),async(req,res)=>{try{const t=await customerSeoTenant(req.customerEmail),status=String(req.body?.status||'');if(!['active','paused','completed','archived'].includes(status))return res.status(400).json({error:'Invalid status.'});const p=await pool.query('UPDATE autorevenue_ai_projects_v3 SET status=$1,updated_at=now() WHERE id=$2 AND customer_id=$3 RETURNING id,name,status',[status,req.params.id,t.id]);if(!p.rowCount)return res.status(404).json({error:'Project not found.'});await pool.query("INSERT INTO autorevenue_ai_project_events_v3(project_id,customer_id,event_type,message) VALUES($1,$2,'project.status',$3)",[req.params.id,t.id,'Project '+status]);res.json({ok:true,project:p.rows[0]})}catch(e){console.error('v3 project status:',e.message);res.status(503).json({error:'Could not update project.'})}});
 app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
   try {
@@ -3397,26 +3399,57 @@ async function processDurableJobQueue() {
   if (!pool || !storageReady || durableWorkerRunning) return { skipped: true };
   durableWorkerRunning = true;
   const queue = createDurableJobQueue(pool);
-  const workerId = 'web-' + process.pid;
-  let processed = 0;
-  try {
-    for (let i = 0; i < 3; i++) {
-      const job = await queue.claim(workerId);
-      if (!job) break;
-      try {
-        let result;
-        if (job.job_type === 'workspace.review') result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
-        else if (job.job_type === 'seo.monitoring') result = await runDueSeoMonitoring();
-        else throw new Error('Unsupported durable job type: ' + job.job_type);
-        await queue.complete(job.id, result || { ok: true });
-        processed++;
-      } catch (error) {
-        await queue.fail(job, error);
-        console.error('Durable background job failed:', job.job_type, error.message);
+  const worker = createWorker({
+    queue, workerId: 'project-worker-' + process.pid, heartbeatMs: 30000, pollMs: 1500,
+    onError: error => console.error('Durable worker:', error.message),
+    handlers: {
+      'workspace.review': async payload => runScheduledAgentCycle(payload?.trigger || 'durable_worker'),
+      'seo.monitoring': async () => runDueSeoMonitoring(),
+      'project.task.prepare': async payload => {
+        if (!payload?.taskId || !payload?.customerId) throw new Error('Project task job is missing tenant/task identifiers.');
+        const task = await pool.query(
+          "SELECT x.id,x.project_id,x.customer_id,x.title,x.description,x.agent_key,x.priority,p.name project_name,p.goal project_goal,p.description project_description,p.status project_status FROM autorevenue_ai_project_tasks_v3 x JOIN autorevenue_ai_projects_v3 p ON p.id=x.project_id AND p.customer_id=x.customer_id WHERE x.id=$1 AND x.customer_id=$2",
+          [payload.taskId, payload.customerId]
+        );
+        if (!task.rowCount) return { skipped: true, reason: 'task_not_found_or_not_owned' };
+        const t = task.rows[0];
+        if (t.project_status !== 'active') {
+          await pool.query("UPDATE autorevenue_ai_project_tasks_v3 SET status='cancelled',updated_at=now() WHERE id=$1 AND customer_id=$2 AND status='queued'", [t.id,t.customer_id]);
+          return { skipped: true, reason: 'project_not_active' };
+        }
+        if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) throw new Error('AI is not configured for project task preparation.');
+        const OpenAI = require('openai');
+        const ai = createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
+        const agentGuidance = {
+          project_manager:'Break the requested work into an actionable, dependency-aware execution plan.',
+          research:'Research planning only: identify evidence needed, research questions, and validation criteria. Do not invent facts.',
+          seo:'Create an SEO analysis and optimization plan. Do not claim to have crawled or changed a site.',
+          content:'Prepare a content brief or draft outline. Do not publish or send content.',
+          social:'Prepare a social content plan and draft concepts. Do not post.',
+          lead_generation:'Prepare a prospecting workflow and qualification criteria. Do not contact prospects.',
+          revenue_intelligence:'Prepare revenue analysis steps, metrics, and hypotheses. Do not change pricing or spend.',
+          developer:'Prepare a technical implementation plan and test criteria. Do not execute shell commands or deploy.',
+          quality_assurance:'Prepare a test plan with acceptance criteria and risk checks.'
+        };
+        await pool.query("UPDATE autorevenue_ai_project_tasks_v3 SET status='running',updated_at=now() WHERE id=$1 AND customer_id=$2 AND status='queued'",[t.id,t.customer_id]);
+        const system='You are an internal AutoRevenue AI project specialist. Return valid JSON only with keys summary (string), plan (array of objects with step, action, rationale, acceptance_criteria), risks (array of strings), approval_required (array of strings), and next_action (string). This is planning and drafting only. Never claim external actions occurred. Any publishing, outreach, spending, production deployment, customer-data change, or third-party write must be listed under approval_required and must not be performed.';
+        const prompt=JSON.stringify({agent:t.agent_key,guidance:agentGuidance[t.agent_key],project:{name:t.project_name,goal:t.project_goal,description:t.project_description},task:{title:t.title,description:t.description,priority:t.priority}});
+        const completion=await ai.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],response_format:{type:'json_object'},max_completion_tokens:2200});
+        let output;
+        try { output=JSON.parse(completion.choices?.[0]?.message?.content||'{}'); } catch { throw new Error('Agent returned invalid structured output.'); }
+        if(!output || typeof output.summary!=='string' || !Array.isArray(output.plan)) throw new Error('Agent output did not match the required project plan schema.');
+        const approvals=Array.isArray(output.approval_required)?output.approval_required.map(x=>String(x).slice(0,500)).slice(0,30):[];
+        const safeResult={summary:String(output.summary).slice(0,4000),plan:output.plan.slice(0,20),risks:Array.isArray(output.risks)?output.risks.map(x=>String(x).slice(0,500)).slice(0,30):[],approval_required:approvals,next_action:String(output.next_action||'Review the prepared plan.').slice(0,1000),prepared_at:new Date().toISOString(),agent:t.agent_key};
+        const nextStatus=approvals.length?'waiting_approval':'planned';
+        await pool.query('UPDATE autorevenue_ai_project_tasks_v3 SET status=$3,result_json=$4::jsonb,updated_at=now() WHERE id=$1 AND customer_id=$2',[t.id,t.customer_id,nextStatus,JSON.stringify(safeResult)]);
+        await pool.query('INSERT INTO autorevenue_ai_project_events_v3(project_id,customer_id,event_type,message,details) VALUES($1,$2,$3,$4,$5::jsonb)',[t.project_id,t.customer_id,'task.plan_ready',approvals.length?'Agent plan ready; approval required before external actions.':'Agent plan ready for review.','{"taskId":"'+t.id+'","status":"'+nextStatus+'"}']);
+        return {taskId:t.id,status:nextStatus,approvalRequired:approvals.length};
       }
     }
-    return { processed };
-  } finally { durableWorkerRunning = false; }
+  });
+  let processed=0;
+  try { for(let i=0;i<3;i++){if(!await worker.runOnce())break;processed++;} return {processed}; }
+  finally { worker.stop(); durableWorkerRunning=false; }
 }
 async function enqueueScheduledJobs() {
   if (!pool || !storageReady) return;
