@@ -24,6 +24,7 @@ const { SITE: SEO_ARTICLE_SITE, REPOSITORY: SEO_ARTICLE_REPOSITORY, validateArti
 const { getSeoTier } = require('./lib/seo-tiers');
 const { validateHayspearManagerUrl, hayspearSandboxPublishGate } = require('./lib/hayspear-seo-guard');
 const { seedApprovedLamarProspects } = require('./lib/seed-lamar-prospects');
+const { createDurableJobQueue } = require('./lib/durable-job-queue');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -261,6 +262,8 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_monitoring (project_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, enabled boolean NOT NULL DEFAULT false, frequency_days integer NOT NULL DEFAULT 7 CHECK (frequency_days IN (7,30)), next_run_at timestamptz, last_run_at timestamptz, last_error text, updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_jobs (id bigserial PRIMARY KEY, job_type text NOT NULL, payload jsonb NOT NULL DEFAULT '{}'::jsonb, dedupe_key text UNIQUE, status text NOT NULL CHECK (status IN ('queued','running','completed','failed')), priority integer NOT NULL DEFAULT 0, attempts integer NOT NULL DEFAULT 0, max_attempts integer NOT NULL DEFAULT 5, run_at timestamptz NOT NULL DEFAULT now(), locked_by text, locked_until timestamptz, last_error text, result jsonb, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz)");
+    await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_jobs_claim_idx ON autorevenue_ai_jobs(status, run_at, priority DESC, created_at) WHERE status IN ('queued','running')");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
     const migrationClient = await pool.connect();
@@ -3379,10 +3382,55 @@ async function runDueSeoMonitoring() {
     return {processed};
   } finally {seoMonitoringCycleRunning=false;}
 }
+let durableWorkerRunning = false;
+async function processDurableJobQueue() {
+  if (!pool || !storageReady || durableWorkerRunning) return { skipped: true };
+  durableWorkerRunning = true;
+  const queue = createDurableJobQueue(pool);
+  const workerId = 'web-' + process.pid;
+  let processed = 0;
+  try {
+    for (let i = 0; i < 3; i++) {
+      const job = await queue.claim(workerId);
+      if (!job) break;
+      try {
+        let result;
+        if (job.job_type === 'workspace.review') result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
+        else if (job.job_type === 'seo.monitoring') result = await runDueSeoMonitoring();
+        else throw new Error('Unsupported durable job type: ' + job.job_type);
+        await queue.complete(job.id, result || { ok: true });
+        processed++;
+      } catch (error) {
+        await queue.fail(job, error);
+        console.error('Durable background job failed:', job.job_type, error.message);
+      }
+    }
+    return { processed };
+  } finally { durableWorkerRunning = false; }
+}
+async function enqueueScheduledJobs() {
+  if (!pool || !storageReady) return;
+  const queue = createDurableJobQueue(pool);
+  const now = Date.now();
+  const dayBucket = Math.floor(now / (24 * 60 * 60 * 1000));
+  const quarterHourBucket = Math.floor(now / (15 * 60 * 1000));
+  await queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket);
+  await queue.enqueue('seo.monitoring', { trigger: 'durable_monitoring_check' }, 'seo-monitoring:' + quarterHourBucket);
+}
 function startAgentScheduler() {
-  runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
-  runDueSeoMonitoring().catch(error=>console.error('SEO monitoring startup error:',error.message));
-  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runDueSeoMonitoring().catch(error=>console.error('SEO monitoring interval error:',error.message));},15*60*1000);
+  if (!pool) {
+    runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
+    runDueSeoMonitoring().catch(error=>console.error('SEO monitoring startup error:',error.message));
+    const fallback=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runDueSeoMonitoring().catch(error=>console.error('SEO monitoring interval error:',error.message));},15*60*1000);
+    if (typeof fallback.unref==='function') fallback.unref();
+    return;
+  }
+  const tick = async () => {
+    try { await enqueueScheduledJobs(); await processDurableJobQueue(); }
+    catch (error) { console.error('Durable agent worker tick failed:', error.message); }
+  };
+  tick();
+  const timer=setInterval(tick, 15*1000);
   if (typeof timer.unref==='function') timer.unref();
 }
 
