@@ -8,7 +8,7 @@ function fakePool() {
   return { calls, async query(sql, params) {
     calls.push({ sql, params });
     if (sql.includes('RETURNING id, job_type, status')) return { rows: [{ id: 'job-1', job_type: params[0], status: 'queued' }] };
-    if (sql.includes('RETURNING j.id')) return { rows: [{ id: 'job-1', job_type: 'workspace.review', payload: {}, attempts: 1, max_attempts: 5 }] };
+    if (sql.includes('RETURNING j.id')) return { rows: [{ id: 'job-1', job_type: 'workspace.review', payload: {}, attempts: 1, max_attempts: 5 }] };\n    if (sql.includes('RETURNING id, locked_until')) return { rows: [{ id: 'job-1', locked_until: new Date().toISOString() }] };\n    if (sql.includes('AS queued')) return { rows: [{ queued: 2, running: 1, expired: 0, failed: 1, completed: 8, oldest_queued_seconds: 30 }] };
     return { rows: [], rowCount: 1 };
   }};
 }
@@ -49,4 +49,20 @@ test('rejects invalid job types and missing database pools', async () => {
   assert.throws(() => createDurableJobQueue(null), /pool is required/);
   const queue = createDurableJobQueue(fakePool());
   await assert.rejects(queue.enqueue('bad type'), /Invalid job type/);
+});
+
+test('heartbeat extends only the current worker lease', async () => {
+  const pool = fakePool(), queue = createDurableJobQueue(pool);
+  const renewed = await queue.heartbeat('job-1', 'worker-a');
+  assert.equal(renewed.id, 'job-1');
+  assert.match(pool.calls[0].sql, /locked_by=\$2/);
+  assert.match(pool.calls[0].sql, /locked_until > now\(\)/);
+});
+
+test('queue metrics expose queued, active, expired, failed and completed work', async () => {
+  const queue = createDurableJobQueue(fakePool());
+  const stats = await queue.metrics();
+  assert.equal(stats.queued, 2);
+  assert.equal(stats.completed, 8);
+  assert.equal(stats.failed, 1);
 });
