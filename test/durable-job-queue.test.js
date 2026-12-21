@@ -8,7 +8,9 @@ function fakePool() {
   return { calls, async query(sql, params) {
     calls.push({ sql, params });
     if (sql.includes('RETURNING id, job_type, status')) return { rows: [{ id: 'job-1', job_type: params[0], status: 'queued' }] };
-    if (sql.includes('RETURNING j.id')) return { rows: [{ id: 'job-1', job_type: 'workspace.review', payload: {}, attempts: 1, max_attempts: 5 }] };\n    if (sql.includes('RETURNING id, locked_until')) return { rows: [{ id: 'job-1', locked_until: new Date().toISOString() }] };\n    if (sql.includes('AS queued')) return { rows: [{ queued: 2, running: 1, expired: 0, failed: 1, completed: 8, oldest_queued_seconds: 30 }] };
+    if (sql.includes('RETURNING j.id')) return { rows: [{ id: 'job-1', job_type: 'workspace.review', payload: {}, attempts: 1, max_attempts: 5 }] };
+    if (sql.includes('RETURNING id, locked_until')) return { rows: [{ id: 'job-1', locked_until: new Date().toISOString() }] };
+    if (sql.includes('AS queued')) return { rows: [{ queued: 2, running: 1, expired: 0, failed: 1, completed: 8, oldest_queued_seconds: 30 }] };
     return { rows: [], rowCount: 1 };
   }};
 }
