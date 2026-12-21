@@ -248,6 +248,7 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_article_drafts (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('ready_for_approval','publishing','published','rejected','blocked','verification_failed')), slug text NOT NULL, title text NOT NULL, target_query text NOT NULL, content_hash text NOT NULL, article jsonb NOT NULL, validation jsonb NOT NULL DEFAULT '{}'::jsonb, approved_at timestamptz, published_url text, commit_sha text, verification jsonb, error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_article_drafts_created_idx ON autorevenue_ai_seo_article_drafts(created_at DESC)');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, master_enabled boolean NOT NULL DEFAULT true, seo_level integer NOT NULL DEFAULT 2 CHECK (seo_level BETWEEN 0 AND 4), autonomy_mode text NOT NULL DEFAULT 'approval' CHECK (autonomy_mode = 'approval'), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now(), scope text NOT NULL DEFAULT 'webmasters.readonly')");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals (id uuid PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, product_id bigint NOT NULL, product_name text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL CHECK (status IN ('proposed','published','rolled_back')), rollback_token text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
@@ -473,17 +474,30 @@ function requireDepartmentLevel(department, minimumLevel) {
   };
 }
 function requireSeoFunctionLevel(fn, minimumLevel) {
-  return (req,res,next) => {
+  return async (req,res,next) => {
     const config=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
     const parent=Number(config.departments?.seo??DEFAULT_AUTOMATION_SETTINGS.departments.seo);
     const child=Number(config.seoFunctions?.[fn]??DEFAULT_SEO_AUTOMATION_SETTINGS[fn]??0);
-    const effective=Math.min(parent,child);
-    if(!config.masterEnabled||!Number.isInteger(parent)||!Number.isInteger(child)||effective<minimumLevel){
+    let customerSettings=null;
+    if(req.customerEmail){
+      try{
+        const tenant=await customerSeoTenant(req.customerEmail);
+        const saved=await pool.query('SELECT master_enabled,seo_level FROM autorevenue_ai_customer_automation_settings WHERE customer_id=$1',[tenant.id]);
+        customerSettings=saved.rows[0]||null;
+      }catch(error){
+        console.error('Customer automation permission lookup failed:',error.message);
+        return res.status(503).json({error:'Customer automation settings are temporarily unavailable.'});
+      }
+    }
+    const customerLevel=customerSettings?Number(customerSettings.seo_level):parent;
+    const effective=Math.min(parent,customerLevel,child);
+    const masterEnabled=Boolean(config.masterEnabled)&&(!customerSettings||customerSettings.master_enabled===true);
+    if(!masterEnabled||!Number.isInteger(parent)||!Number.isInteger(customerLevel)||!Number.isInteger(child)||effective<minimumLevel){
       const name=SEO_AUTOMATION_FUNCTIONS[fn]||'SEO function';
-      const reason=!config.masterEnabled?'paused by the master switch':parent<minimumLevel?'SEO Super Agent ceiling is Level '+parent:'set to Level '+child+' (effective permission Level '+effective+')';
+      const reason=!masterEnabled?'paused by an automation master switch':customerLevel<minimumLevel?'customer SEO department is set to Level '+customerLevel:parent<minimumLevel?'global SEO Super Agent ceiling is Level '+parent:'set to Level '+child+' (effective permission Level '+effective+')';
       return res.status(403).json({error:name+' is '+reason+'. This action requires Level '+minimumLevel+' or higher.'});
     }
-    req.automationDepartment='seo';req.automationFunction=fn;req.automationLevel=effective;next();
+    req.automationDepartment='seo';req.automationFunction=fn;req.automationLevel=effective;req.customerAutonomyMode='approval';next();
   };
 }
 function requireSpecialistAgent(req,res,next){
@@ -1433,6 +1447,27 @@ app.get('/api/customer/seo/projects/:id/reports', customerSession, requireSeoFun
     const reports=await pool.query('SELECT id,report_type,payload,created_at FROM autorevenue_ai_seo_reports WHERE project_id=$1 AND customer_id=$2 ORDER BY created_at DESC LIMIT 50',[req.params.id,tenant.id]);
     res.set('Cache-Control','no-store').json({ok:true,reports:reports.rows});
   } catch(error) { console.error('Customer SEO reports failed:',error.message); res.status(503).json({error:'Reports are temporarily unavailable.'}); }
+});
+
+app.get('/api/customer/automation/settings', customerSession, async (req,res) => {
+  try {
+    if(!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query('INSERT INTO autorevenue_ai_customer_automation_settings (customer_id) VALUES ($1) ON CONFLICT (customer_id) DO UPDATE SET customer_id=EXCLUDED.customer_id RETURNING master_enabled,seo_level,autonomy_mode,updated_at',[tenant.id]);
+    const row=result.rows[0], global=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+    res.set('Cache-Control','no-store').json({ok:true,department:'seo',masterEnabled:row.master_enabled,level:Math.min(Number(row.seo_level),Number(global.departments?.seo??2)),configuredLevel:Number(row.seo_level),globalCeiling:Number(global.departments?.seo??2),autonomyMode:'approval',updatedAt:row.updated_at,availableLevels:[0,1,2,3,4]});
+  } catch(error) { console.error('Customer automation settings read failed:',error.message); res.status(503).json({error:'Customer automation settings are temporarily unavailable.'}); }
+});
+app.put('/api/customer/automation/settings', customerSession, limited('customer-automation-settings',20,60*60*1000), async (req,res) => {
+  const level=Number(req.body?.level), masterEnabled=req.body?.masterEnabled;
+  if(!Number.isInteger(level)||level<0||level>4||typeof masterEnabled!=='boolean') return res.status(400).json({error:'Choose a department level from 0 to 4 and provide an enabled/paused setting.'});
+  try {
+    if(!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const result=await pool.query("INSERT INTO autorevenue_ai_customer_automation_settings (customer_id,master_enabled,seo_level,autonomy_mode,updated_at) VALUES ($1,$2,$3,'approval',now()) ON CONFLICT (customer_id) DO UPDATE SET master_enabled=EXCLUDED.master_enabled,seo_level=EXCLUDED.seo_level,autonomy_mode='approval',updated_at=now() RETURNING master_enabled,seo_level,autonomy_mode,updated_at",[tenant.id,masterEnabled,level]);
+    const row=result.rows[0], global=state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+    res.set('Cache-Control','no-store').json({ok:true,department:'seo',masterEnabled:row.master_enabled,level:Math.min(Number(row.seo_level),Number(global.departments?.seo??2)),configuredLevel:Number(row.seo_level),globalCeiling:Number(global.departments?.seo??2),autonomyMode:'approval',updatedAt:row.updated_at});
+  } catch(error) { console.error('Customer automation settings update failed:',error.message); res.status(503).json({error:'Could not save customer automation settings.'}); }
 });
 
 app.get('/api/customer/account', customerSession, (req,res) => {
