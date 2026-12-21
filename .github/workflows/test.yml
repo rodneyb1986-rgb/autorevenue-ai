@@ -5,8 +5,10 @@ on:
     branches:
       - main
       - autorevenue-ai-2.0-test
+      - autorevenue-ai-3.0-test
       - reconcile/test-production-integration-2026-12-07
       - autorevenue-2.1-hardening
+      - autorevenue-ai-3.0-test
   pull_request:
     branches:
       - main
@@ -29,5 +31,7 @@ jobs:
         run: node --check server.js
       - name: Check browser script syntax
         run: node --check public/app.js
+      - name: Check customer portal script syntax
+        run: node --check public/customer-portal.js
       - name: Run unit tests
         run: npm test
