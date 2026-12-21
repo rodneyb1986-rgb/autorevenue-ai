@@ -109,3 +109,49 @@ test('customer portal lets authenticated customers export their own workspace da
   assert.match(script, /URL\.createObjectURL/);
   assert.match(script, /button\.disabled=true/);
 });
+
+test('workspace export downloads only the signed-in customer API response data', async () => {
+  const calls = [];
+  const messages = [];
+  let downloadedBlob = null;
+  const link = { href: '', download: '', hidden: false, click() { this.clicked = true; }, remove() { this.removed = true; } };
+  class MockBlob {
+    constructor(parts, options) { this.parts = parts; this.type = options.type; }
+  }
+  const context = {
+    api: async route => {
+      calls.push(route);
+      if (route === '/api/customer/account') return { email: 'customer@example.com', orders: [], subscriptions: [] };
+      if (route === '/api/customer/seo/projects') return { plan: { name: 'Test plan' }, projects: [{ id: 'project/1', name: 'Example', website: 'https://example.com' }] };
+      if (route === '/api/customer/seo/projects/project%2F1/reports') return { reports: [{ id: 'report-1', report_type: 'audit', payload: { score: 88 } }] };
+      throw new Error('Unexpected API route: ' + route);
+    },
+    portalPlan: null,
+    showMessage: (...args) => messages.push(args),
+    Blob: MockBlob,
+    URL: { createObjectURL: blob => { downloadedBlob = blob; return 'blob:workspace-export'; }, revokeObjectURL: () => {} },
+    document: { createElement: () => link, body: { appendChild: () => {} } },
+    setTimeout: callback => callback()
+  };
+  const start = script.indexOf('async function exportCustomerWorkspace(button){');
+  const end = script.indexOf('function activatePortalTab(id){', start);
+  assert.ok(start >= 0 && end > start, 'workspace export function must be present');
+  vm.runInNewContext(script.slice(start, end) + '\nglobalThis.__testExport = exportCustomerWorkspace;', context);
+  const button = { textContent: 'Download my workspace data', disabled: false };
+  await context.__testExport(button);
+  assert.deepEqual(calls, [
+    '/api/customer/account',
+    '/api/customer/seo/projects',
+    '/api/customer/seo/projects/project%2F1/reports'
+  ]);
+  assert.equal(link.clicked, true);
+  assert.equal(link.removed, true);
+  assert.match(link.download, /^autorevenue-ai-workspace-\d{4}-\d{2}-\d{2}\.json$/);
+  const exported = JSON.parse(downloadedBlob.parts[0]);
+  assert.equal(exported.account.email, 'customer@example.com');
+  assert.equal(exported.projects[0].reports[0].payload.score, 88);
+  assert.equal(exported.plan.name, 'Test plan');
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Download my workspace data');
+  assert.equal(messages.at(-1)[0], 'workspace-export-status');
+});
