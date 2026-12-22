@@ -75,7 +75,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Prospect Pipeline',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='agents'){loadAgentWorkerStatus();loadAgentRuns();} if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Prospect Pipeline',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent Studio',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings',logs:'System Logs'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 function collectLogEvents(){
@@ -991,6 +991,36 @@ if ($('#agent-chat-helpful')) $('#agent-chat-helpful').addEventListener('click',
 if ($('#agent-chat-not-helpful')) $('#agent-chat-not-helpful').addEventListener('click', () => sendAgentChatFeedback('not_helpful'));
 
 
+async function loadAgentWorkerStatus(){
+ const summary=$('#agent-worker-summary'),departments=$('#agent-worker-departments'),jobsBox=$('#agent-worker-jobs');
+ if(!summary)return;
+ try{
+  const data=await api('/api/automation/worker-status');
+  const counts=data.counts||{};
+  summary.innerHTML=[
+   ['Worker',data.workerReady?'READY':'NOT READY'],
+   ['Queued',Number(counts.queued||0)],
+   ['Running',Number(counts.running||0)],
+   ['Completed',Number(counts.completed||0)],
+   ['Failed',Number(counts.failed||0)]
+  ].map(([label,value])=>'<div class="agent-worker-stat"><small>'+esc(label)+'</small><strong>'+esc(value)+'</strong></div>').join('');
+  const dayNames=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  departments.innerHTML=Object.entries(data.departments||{}).map(([key,item])=>{
+   const days=(item.daysUtc||[]).map(day=>dayNames[day]).join(', ')||'Not scheduled';
+   return '<article class="agent-worker-department"><strong>'+esc(key==='seo'?'SEO Super Agent':key.charAt(0).toUpperCase()+key.slice(1))+'</strong><span class="tag '+(item.scheduled?'':'muted-tag')+'">'+(item.scheduled?'SCHEDULED':'OFF / BELOW LEVEL')+'</span><small>Level '+esc(item.level)+' · '+esc(item.cadence)+' · '+esc(days)+' UTC</small>';
+  }).join('');
+  jobsBox.innerHTML=(data.recentJobs||[]).length?(data.recentJobs||[]).map(job=>{
+   const result=job.result&&typeof job.result==='object'?JSON.stringify(job.result):String(job.result||'');
+   return '<article class="record"><div><strong>'+esc(job.job_type)+'</strong><p>'+esc(job.status)+' · Attempt '+Number(job.attempts||0)+' / '+Number(job.max_attempts||0)+' · Priority '+Number(job.priority||0)+'</p><small>Created '+esc(job.created_at?new Date(job.created_at).toLocaleString():'—')+(job.completed_at?' · Completed '+esc(new Date(job.completed_at).toLocaleString()):'')+'</small>'+(job.last_error?'<p class="error">'+esc(job.last_error)+'</p>':'')+(result?'<small>Result: '+esc(result.slice(0,500))+'</small>':'')+'</div></article>';
+  }).join(''):'<div class="empty">No background jobs have been queued yet. The scheduler will add the next eligible jobs on its next cycle.</div>';
+  const note=document.createElement('p');note.className='muted';note.textContent=data.schedulerNote||'';
+  summary.appendChild(note);
+ }catch(error){
+  summary.innerHTML='<div class="empty">Worker status unavailable: '+esc(error.message)+'</div>';
+  if(departments)departments.innerHTML='';
+  if(jobsBox)jobsBox.innerHTML='';
+ }
+}
 function renderSpecialistRun(run){
  const target=$('#agent-result-'+run.department);
  if(!target)return;
@@ -1022,5 +1052,6 @@ async function runSpecialistAgent(department,button){
 }
 $$('[data-agent-run]').forEach(button=>button.addEventListener('click',()=>runSpecialistAgent(button.dataset.agentRun,button)));
 if($('#agent-runs-refresh'))$('#agent-runs-refresh').addEventListener('click',loadAgentRuns);
+if($('#agent-worker-refresh'))$('#agent-worker-refresh').addEventListener('click',loadAgentWorkerStatus);
 
 if($('#agent-open-seo'))$('#agent-open-seo').addEventListener('click',()=>view('seo'));
