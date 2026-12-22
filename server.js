@@ -1583,7 +1583,7 @@ async function runScheduledAgentCycle(trigger='interval') {
     const run={id:crypto.randomUUID(),kind:'scheduled_review',trigger,status:'Completed · scheduled workspace review',created:now,counts:snapshot.counts,modules:Object.keys(snapshot.modules),tasks:snapshot.tasks.slice(0,50),executionMode:'approval_first_internal_only',externalMessagesSent:0,paidActions:0,customerDataShared:0,contentPublished:0};
     const next=syncPersistentAgentTasks(snapshot,structuredClone(state));
     await saveState(next);
-    const planning=await prepareHighestPriorityTaskPlan(state.agentTasks||[]).catch(error=>{console.error('Scheduled task planning failed:',error.message);return {prepared:false,reason:'planning_error'};});
+    const planning=await prepareHighestPriorityTaskPlan(state.agentTasks||[]);
     run.taskPlanning=planning;
     const finalState=structuredClone(state);
     finalState.automationRuns=[run,...(finalState.automationRuns||[])].slice(0,50);
