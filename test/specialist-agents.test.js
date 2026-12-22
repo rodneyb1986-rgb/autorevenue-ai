@@ -3,12 +3,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { getAgentSpec, validateAgentOutput } = require('../lib/specialist-agents');
 
-test('specialist registry defines all non-SEO departments with minimum levels', () => {
-  for (const key of ['content','social','leads','revenue','email']) {
+test('specialist registry defines every scheduled specialist with minimum levels', () => {
+  for (const key of ['seo','content','social','leads','revenue','email']) {
     assert.ok(getAgentSpec(key)?.label);
     assert.ok(getAgentSpec(key).minimumLevel >= 1);
   }
-  assert.equal(getAgentSpec('seo'), null);
+  assert.equal(getAgentSpec('unknown'), null);
 });
 
 test('agent output validator accepts structured drafts and actions', () => {
