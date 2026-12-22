@@ -55,7 +55,7 @@ The global master switch must block manual and scheduled agent cycles. Departmen
 
 ## Scheduled observation
 
-The current test service runs a scheduled workspace review on startup and checks every 15 minutes for a 24-hour due interval. This is best-effort while the Render service is awake. The free test service can sleep, so it cannot guarantee exact-time daily execution. SEO monitoring also checks its own permission gates and due schedules. Do not advertise exact-time scheduling until a durable always-on scheduler and alerting are configured.
+The test service uses a PostgreSQL-backed durable queue polled every 15 seconds while the Render web service is awake. Jobs are claimed with fenced leases, use idempotency keys, persist outcomes, and retry failures with exponential backoff (up to five attempts by default). The daily workspace review and customer SEO-monitoring checks share this queue. Internal specialist schedules are staggered in UTC: Revenue daily; SEO Monday/Thursday/Saturday; Content Tuesday/Friday; Social Wednesday/Saturday; Lead Generation Thursday. Each job rechecks the master switch and department permission at execution time. Email Marketing is not automatically scheduled. The Agent Autopilot panel displays queue state and recent execution history. The free test service can sleep, so the durable queue does not make the worker continuously available; exact-time or 24/7 execution must not be claimed until an always-on worker is approved and deployed.
 
 ## Acceptance criteria
 
