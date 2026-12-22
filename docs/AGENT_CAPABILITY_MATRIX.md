@@ -20,13 +20,17 @@ This matrix describes the current test-branch implementation, not future or prom
 5. Content, social, and email deliverables are also saved as unpublished Content Studio drafts.
 6. The owner reviews the draft and separately approves any future external action.
 
+## Scheduled internal work
+
+The durable worker schedules internal draft/review jobs in UTC: Revenue Intelligence daily; SEO Super Agent Monday/Thursday/Saturday; Content Creator Tuesday/Friday; Social Media Wednesday/Saturday; and Lead Generation Thursday. Each scheduled run is re-authorized against the current master switch and department level before model execution. Email Marketing is deliberately excluded from the recurring schedule. The worker uses the PostgreSQL job queue, fenced leases, idempotency keys, exponential retry/backoff, and a visible Agent Autopilot status panel. Customer SEO monitoring remains subscription-gated.
+
 ## Global controls
 
 - The master automation switch blocks manual and scheduled agent cycles.
 - Department levels are enforced on the server, not only in the browser.
 - SEO specialist permissions are capped by the main SEO Super Agent level.
 - AI request limits and configured token/dollar budgets apply to agent calls.
-- The scheduler is best-effort while the Render service is awake. The free test service can sleep and cannot guarantee an exact daily run time.
+- The durable worker polls every 15 seconds while the service is awake; the free test service can sleep, so queue persistence does not guarantee continuous execution or exact run times.
 
 ## Work still required for a top-tier commercial service
 
