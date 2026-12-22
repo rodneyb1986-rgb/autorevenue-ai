@@ -163,6 +163,7 @@ let state = structuredClone(DEFAULT_STATE);
 const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoAutoReviewRuns', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
+const { enqueueEvidence, targetTask } = require('./lib/evidence-worker');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
 const { validateAgentPlan } = require('./lib/agent-plan');
 const aiDailyBudget = createDailyBudgetGuard({
@@ -1449,7 +1450,7 @@ app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
       pool.query("SELECT id,job_type,status,attempts,max_attempts,run_at,created_at,updated_at,completed_at,last_error,result FROM autorevenue_ai_jobs ORDER BY created_at DESC LIMIT 20")
     ]);
     const summary = Object.fromEntries(counts.rows.map(row => [row.status, Number(row.count)]));
-    res.set('Cache-Control','no-store').json({ok:true,workerReady:true,mode:'postgres_durable_queue',pollIntervalSeconds:60,counts:summary,recentJobs:recent.rows});
+    res.set('Cache-Control','no-store').json({ok:true,workerReady:true,mode:'postgres_durable_queue',pollIntervalSeconds:60,evidenceWorker:true,counts:summary,recentJobs:recent.rows});
   } catch (error) {
     console.error('Scheduled worker status failed:', error.message);
     res.status(503).json({ok:false,workerReady:false,reason:'Could not read scheduled queue status.'});
@@ -1516,8 +1517,8 @@ async function prepareHighestPriorityTaskPlan(tasks) {
 }
 
 
-async function executeSafeInternalTaskPlan() {
-  const eligible = (state.agentTasks || [])
+async function executeSafeInternalTaskPlan(target) {
+  const eligible = target ? targetTask(state.agentTasks || [], target) : (state.agentTasks || [])
     .filter(task => task.plan?.operation === 'review_workspace_evidence'
       && ['New', 'In progress'].includes(task.status)
       && ['revenue_experiment', 'measurement'].includes(task.type)
@@ -1712,7 +1713,11 @@ async function processDurableScheduledJobs() {
       if (!job) break;
       try {
         let result;
-        if (job.job_type === 'workspace.review') {
+        if (job.job_type === 'workspace.evidence') {
+          if (automationCycleRunning) throw new Error('Manual cycle in progress');
+          await saveQueue;
+          result = await executeSafeInternalTaskPlan(job.payload || {});
+        } else if (job.job_type === 'workspace.review') {
           result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         } else if (job.job_type === 'seo.review') {
           result = await runScheduledSeoReviewIfDue(job.payload?.trigger || 'durable_worker');
@@ -1755,12 +1760,22 @@ function startAgentScheduler() {
     if (typeof fallback.unref==='function') fallback.unref();
     return;
   }
+  let ticking = false;
   const tick = async () => {
+    if (ticking || !storageReady) return;
+    ticking = true;
     try {
       await enqueueDurableScheduledJobs();
+      if (!automationCycleRunning) {
+        const queue = createDurableJobQueue(pool);
+        await enqueueEvidence(queue, state.agentTasks || []).catch(error =>
+          console.error('Evidence scheduling failed:', error.message));
+      }
       await processDurableScheduledJobs();
     } catch (error) {
       console.error('Durable scheduled worker tick failed:', error.message);
+    } finally {
+      ticking = false;
     }
   };
   tick();

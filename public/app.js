@@ -405,7 +405,7 @@ function renderAgentSnapshot(snapshot,lastRun){
  $('#agent-state').textContent=tasks.length?'ATTENTION REQUIRED':'REVIEW COMPLETE';
  $('#agent-state').className='agent-state '+(tasks.length?'attention':'ready');
  $('#agent-last-run').textContent=lastRun?.created?'Last review · '+new Date(lastRun.created).toLocaleString():'Status refreshed · '+new Date(snapshot?.generatedAt||Date.now()).toLocaleString();
- const scheduleMode=snapshot?.schedulerMode; $('#agent-schedule-status').textContent=scheduleMode==='postgres_durable_queue'?'Daily scheduler active · PostgreSQL durable queue · 24-hour cadence':scheduleMode==='in_process_fallback'?'Scheduler fallback only · durable production queue unavailable':'Scheduler status could not be verified';
+ const scheduleMode=snapshot?.schedulerMode; $('#agent-schedule-status').textContent=scheduleMode==='postgres_durable_queue'?'Daily workspace review · PostgreSQL job queue':scheduleMode==='in_process_fallback'?'Scheduler fallback only · durable production queue unavailable':'Scheduler status could not be verified';
  $('#agent-priority-title').textContent=top?top.title:'No urgent internal tasks found';
  $('#agent-priority-detail').textContent=top?top.detail:'The current review found no delivery issues or pending approvals. Review opportunities to choose a growth experiment.';
  $('#agent-work-queue').innerHTML=byUrgency.length?byUrgency.slice(0,12).map((task,i)=>'<article class="agent-task"><span class="agent-task-rank">'+(i+1)+'</span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.detail)+'</p><small>'+esc(String(task.type||'review').replaceAll('_',' '))+' · '+esc(task.priorityBand||'Unscored')+' priority ('+(Number(task.priorityScore)||0)+'/100) · Impact: '+esc(task.impact||'To assess')+' · Effort: '+esc(task.effort||'To assess')+' · Risk: '+esc(task.risk||'Review required')+'</small></div></article>').join(''):'<div class="empty">No action items found in this review. Check Opportunity Finder for the next growth experiment.</div>';
@@ -418,7 +418,7 @@ async function refreshAgentStatus(){
  if(worker?.workerReady){
   const counts=worker.counts||{};
   const status=$('#agent-worker-status');
-  if(status)status.textContent='Persistent worker · '+Number(counts.queued||0)+' queued · '+Number(counts.running||0)+' running · '+Number(counts.failed||0)+' failed';
+  if(status)status.textContent=(worker.evidenceWorker?'Internal evidence checks every '+worker.pollIntervalSeconds+'s · ':'Persistent worker · ')+Number(counts.queued||0)+' queued · '+Number(counts.running||0)+' running · '+Number(counts.completed||0)+' completed · '+Number(counts.failed||0)+' failed';
  }
  await refreshPersistentAgentTasks();
  return result;
