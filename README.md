@@ -35,7 +35,7 @@ The app reports missing configuration in its health endpoint without exposing se
 - Private admin sign-in uses expiring process-local sessions; customer portal sessions and login tokens are persisted in PostgreSQL.
 - Opportunity analysis and seven-day experiment planning create internal drafts, not verified market research.
 - Content Studio generates and saves internal content drafts.
-- Agent Studio provides specialist draft workflows for Content, Social Media, Lead Generation, Revenue Intelligence, and Email Marketing.
+- Agent Studio provides specialist draft workflows for SEO, Content, Social Media, Lead Generation, Revenue Intelligence, and Email Marketing.
 - SEO Super Agent provides technical audits, Search Console integration, keyword research, PageSpeed, competitor analysis, on-page review, content drafting, local SEO evidence review, growth planning, and monitoring.
 - Campaigns, approval queue, revenue ledger, product checkout, customer intake, and golf partnership tracking are available in the workspace.
 - Stripe checkout and webhook handling are restricted to test-mode credentials on this isolated service.
@@ -49,7 +49,10 @@ The app reports missing configuration in its health endpoint without exposing se
 - SEO functions have individual levels capped by the parent SEO Super Agent level.
 - Current specialist workflows create reviewable internal work. A department level does not grant a new external integration or bypass explicit action approval.
 - The Email Marketing department defaults to Off. Enable it deliberately in Workspace Settings before using its draft workflow.
-- The scheduled workspace review runs at service startup and checks every 15 minutes, with a 24-hour due interval. This is best-effort while the service is awake; the free test service can sleep, so exact-time execution is not guaranteed.
+- A PostgreSQL-backed durable queue is polled every 15 seconds while the service is awake. It claims jobs with fenced worker leases, persists results, and retries failures with exponential backoff.
+- Scheduled internal specialist work: Revenue Intelligence daily; SEO Super Agent Monday/Thursday/Saturday; Content Creator Tuesday/Friday; Social Media Wednesday/Saturday; Lead Generation Thursday (UTC). Runs are created only when the master switch and each department's saved permission level allow them. Email Marketing is intentionally not on an automatic schedule.
+- Agent Studio includes an Agent Autopilot panel with queue counts, department cadence, recent jobs, attempts, and failure details. `/api/automation/worker-status` provides the authenticated status feed.
+- The free test service can sleep. The queue is durable, but the worker cannot run while Render has suspended the free web service; this is not guaranteed 24/7 execution.
 
 ## Persistence and backups
 
