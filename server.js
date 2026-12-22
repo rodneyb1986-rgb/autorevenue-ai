@@ -1573,7 +1573,7 @@ async function executeSafeInternalTaskPlan() {
 let scheduledAgentCycleRunning = false;
 async function runScheduledAgentCycle(trigger='interval') {
   if (scheduledAgentCycleRunning || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
-  const previous=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
+  const previous=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review' && x.taskPlanning?.reason!=='planning_error');
   const due=!previous || Date.now()-Date.parse(previous.created||0)>=24*60*60*1000;
   if (!due) return { skipped:true, reason:'not_due' };
   scheduledAgentCycleRunning=true;
