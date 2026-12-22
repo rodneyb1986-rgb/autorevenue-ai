@@ -3511,6 +3511,7 @@ async function processDurableJobQueue() {
         else if (job.job_type === 'seo.monitoring') result = await runDueSeoMonitoring();
         else if (job.job_type === 'department.run') result = await runSpecialistAgentDraft(job.payload?.department,job.payload?.goal,'scheduled');
         else throw new Error('Unsupported durable job type: ' + job.job_type);
+        if (result?.ok === false || result?.error) throw new Error(String(result.error || 'Background job reported an unsuccessful result.'));
         await queue.complete(job.id, result || { ok: true });
         processed++;
       } catch (error) {
