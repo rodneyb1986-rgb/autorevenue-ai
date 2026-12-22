@@ -1700,6 +1700,27 @@ app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
   const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
   res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:SEO_AUTO_PUBLISH_TARGETS.map(target=>target.url), allowedFields:['titleTag','metaDescription','contentHeading','contentIntro','faqs'], publishingIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_PUBLISH_INTERVAL_DAYS||7))), lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
 });
+async function reviewHayspearSearch() {
+  const dates = days => new Date(Date.now() - days * 86400000).toISOString().slice(0,10);
+  let accessToken = null;
+  if (state.googleOAuth?.refreshTokenEncrypted) {
+    const refreshToken = decryptRefreshToken(state.googleOAuth.refreshTokenEncrypted, process.env.APP_SESSION_SECRET);
+    accessToken = await refreshAccessToken({ refreshToken, clientId: process.env.GOOGLE_OAUTH_CLIENT_ID, clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET });
+  }
+  const report = await searchConsoleReport({ accessToken, serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON,
+    siteUrl: 'sc-domain:hayspear.com', startDate: dates(31), endDate: dates(4) });
+  return require('./lib/hayspear-search').summarize(report);
+}
+
+app.get('/api/hayspear/search-review', requireAuth, async (_req, res) => {
+  if (!pool || !storageReady) return res.status(503).json({error:'Worker storage unavailable.'});
+  try {
+    const {rows} = await pool.query("SELECT status, completed_at, result FROM autorevenue_ai_jobs WHERE job_type='hayspear.search' ORDER BY created_at DESC LIMIT 8");
+    const last = rows.find(r => r.status === 'completed');
+    res.set('Cache-Control','no-store').json({status:rows[0]?.status || 'pending', report:last?.result || null});
+  } catch { res.status(503).json({error:'Could not read the daily search review.'}); }
+});
+
 let durableScheduledWorkerRunning = false;
 async function processDurableScheduledJobs() {
   if (!pool || !storageReady || durableScheduledWorkerRunning) return { skipped: true };
@@ -1713,7 +1734,9 @@ async function processDurableScheduledJobs() {
       if (!job) break;
       try {
         let result;
-        if (job.job_type === 'workspace.evidence') {
+        if (job.job_type === 'hayspear.search') {
+          result = await reviewHayspearSearch();
+        } else if (job.job_type === 'workspace.evidence') {
           if (automationCycleRunning) throw new Error('Manual cycle in progress');
           await saveQueue;
           result = await executeSafeInternalTaskPlan(job.payload || {});
@@ -1745,6 +1768,8 @@ async function enqueueDurableScheduledJobs() {
   const queue = createDurableJobQueue(pool, { leaseSeconds: 900, maxAttempts: 5 });
   const dayBucket = Math.floor(Date.now() / 86400000);
   await Promise.all([
+    ...((state.googleOAuth?.refreshTokenEncrypted || process.env.GOOGLE_SERVICE_ACCOUNT_JSON) ?
+      [queue.enqueue('hayspear.search', {}, 'hayspear-search:' + dayBucket)] : []),
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
     queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
