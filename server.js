@@ -163,6 +163,7 @@ let state = structuredClone(DEFAULT_STATE);
 const STATE_LISTS = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoAutoReviewRuns', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
+const { createDurableJobQueue } = require('./lib/durable-job-queue');
 const { validateAgentPlan } = require('./lib/agent-plan');
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
@@ -238,6 +239,8 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_auto_runs (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('running','completed','failed')), started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, result jsonb, error_message text)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_stripe_events (event_id text PRIMARY KEY, event_type text NOT NULL, status text NOT NULL CHECK (status IN ('processing','processed','failed')), last_error text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz)");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_rate_limits (bucket_key text PRIMARY KEY, hit_count integer NOT NULL, reset_at timestamptz NOT NULL)');
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_jobs (id bigserial PRIMARY KEY, job_type text NOT NULL, payload jsonb NOT NULL DEFAULT '{}'::jsonb, dedupe_key text UNIQUE, status text NOT NULL CHECK (status IN ('queued','running','completed','failed')), priority integer NOT NULL DEFAULT 0, attempts integer NOT NULL DEFAULT 0, max_attempts integer NOT NULL DEFAULT 5, run_at timestamptz NOT NULL DEFAULT now(), locked_by text, locked_until timestamptz, last_error text, result jsonb, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz)");
+    await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_jobs_claim_idx ON autorevenue_ai_jobs(status, run_at, priority DESC, created_at) WHERE status IN ('queued','running')");
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_ai_budget_daily (utc_day date PRIMARY KEY, spent_usd numeric(18,8) NOT NULL DEFAULT 0, reserved_usd numeric(18,8) NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_backups (id bigserial PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_persistence_probe (id integer PRIMARY KEY CHECK (id = 1), startup_id text NOT NULL, previous_startup_id text, verified_at timestamptz NOT NULL DEFAULT now())');
@@ -535,7 +538,7 @@ app.get('/api/health', (req, res) => res.json({
   stripeWebhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
   emailDeliveryConfigured: Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
   aiConfigured: Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL),
-  persistentStorage: Boolean(process.env.DATABASE_URL), storageMode: pool ? 'postgres' : 'local-json', storageReady, sessionStorage: pool ? 'postgres' : 'memory', aiCostRatesConfigured: Number(process.env.OPENAI_INPUT_USD_PER_1M) > 0 && Number(process.env.OPENAI_OUTPUT_USD_PER_1M) > 0
+  persistentStorage: Boolean(process.env.DATABASE_URL), storageMode: pool ? 'postgres' : 'local-json', storageReady, durableQueueConfigured: Boolean(pool && storageReady), sessionStorage: pool ? 'postgres' : 'memory', aiCostRatesConfigured: Number(process.env.OPENAI_INPUT_USD_PER_1M) > 0 && Number(process.env.OPENAI_OUTPUT_USD_PER_1M) > 0
 }));
 app.post('/api/login', limited('login', 10, 15 * 60 * 1000), async (req, res) => {
   const password = String(req.body?.password || '');
@@ -1436,7 +1439,21 @@ app.get('/api/automation/status', requireAuth, async (req,res) => {
   const snapshot=buildAutomationSnapshot(state);
   const latest=(state.automationRuns||[]).find(x=>x.kind==='full_cycle');
   const scheduled=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
-  res.json({ok:true,scheduledExecution:true,schedulerMode:'best_effort_while_service_awake',scheduleHours:24,schedulerNote:'Runs on startup and checks every 15 minutes while this web service is awake. A sleeping free service cannot guarantee exact-time daily execution.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
+  res.json({ok:true,scheduledExecution:true,schedulerMode:pool?'postgres_durable_queue':'in_process_fallback',scheduleHours:24,schedulerNote:pool?'PostgreSQL-backed scheduled jobs are checked every 15 seconds, with persistent leases, idempotency and retries.':'Local development fallback checks every 15 minutes; hosted production requires PostgreSQL.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
+});
+app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
+  if (!pool || !storageReady) return res.status(503).json({ok:false,workerReady:false,reason:'PostgreSQL storage is required for durable scheduled execution.'});
+  try {
+    const [counts,recent] = await Promise.all([
+      pool.query("SELECT status,count(*)::int AS count FROM autorevenue_ai_jobs GROUP BY status"),
+      pool.query("SELECT id,job_type,status,attempts,max_attempts,run_at,created_at,updated_at,completed_at,last_error,result FROM autorevenue_ai_jobs ORDER BY created_at DESC LIMIT 20")
+    ]);
+    const summary = Object.fromEntries(counts.rows.map(row => [row.status, Number(row.count)]));
+    res.set('Cache-Control','no-store').json({ok:true,workerReady:true,mode:'postgres_durable_queue',pollIntervalSeconds:15,counts:summary,recentJobs:recent.rows});
+  } catch (error) {
+    console.error('Scheduled worker status failed:', error.message);
+    res.status(503).json({ok:false,workerReady:false,reason:'Could not read scheduled queue status.'});
+  }
 });
 app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6, 60*60*1000), async (req,res) => {
   if (automationCycleRunning) return res.status(409).json({error:'An automation cycle is already running. Refresh the status in a moment.'});
@@ -1682,12 +1699,71 @@ app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
   const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
   res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:SEO_AUTO_PUBLISH_TARGETS.map(target=>target.url), allowedFields:['titleTag','metaDescription','contentHeading','contentIntro','faqs'], publishingIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_PUBLISH_INTERVAL_DAYS||7))), lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
 });
+let durableScheduledWorkerRunning = false;
+async function processDurableScheduledJobs() {
+  if (!pool || !storageReady || durableScheduledWorkerRunning) return { skipped: true };
+  durableScheduledWorkerRunning = true;
+  const queue = createDurableJobQueue(pool, { leaseSeconds: 900, maxAttempts: 5 });
+  const workerId = 'production-web-' + process.pid;
+  let processed = 0;
+  try {
+    for (let i = 0; i < 3; i++) {
+      const job = await queue.claim(workerId);
+      if (!job) break;
+      try {
+        let result;
+        if (job.job_type === 'workspace.review') {
+          result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
+        } else if (job.job_type === 'seo.review') {
+          result = await runScheduledSeoReviewIfDue(job.payload?.trigger || 'durable_worker');
+        } else if (job.job_type === 'seo.metadata') {
+          result = await runAutoSeoMetadataIfDue(job.payload?.trigger || 'durable_worker');
+        } else {
+          throw new Error('Unsupported scheduled job type: ' + job.job_type);
+        }
+        if (result?.ok === false || result?.error) throw new Error(String(result.error || 'Scheduled job reported an unsuccessful result.'));
+        const completed = await queue.complete(job.id, result || { ok: true });
+        if (completed) processed++;
+        else console.warn('Scheduled job lease expired before completion:', job.id);
+      } catch (error) {
+        await queue.fail(job, error);
+        console.error('Durable scheduled job failed:', job.job_type, error.message);
+      }
+    }
+    return { processed };
+  } finally {
+    durableScheduledWorkerRunning = false;
+  }
+}
+async function enqueueDurableScheduledJobs() {
+  if (!pool || !storageReady) return;
+  const queue = createDurableJobQueue(pool, { leaseSeconds: 900, maxAttempts: 5 });
+  const dayBucket = Math.floor(Date.now() / 86400000);
+  await queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket);
+  await queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket);
+  await queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket);
+}
 function startAgentScheduler() {
-  runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
-  runAutoSeoMetadataIfDue('service_start').catch(error=>console.error('Automatic SEO metadata startup error:',error.message));
-  runScheduledSeoReviewIfDue('service_start').catch(error=>console.error('Scheduled SEO review startup error:',error.message));
-  const timer=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runAutoSeoMetadataIfDue('15_minute_check').catch(error=>console.error('Automatic SEO metadata interval error:',error.message));runScheduledSeoReviewIfDue('15_minute_check').catch(error=>console.error('Scheduled SEO review interval error:',error.message));},15*60*1000);
-  if (typeof timer.unref==='function') timer.unref();
+  if (!pool) {
+    // Local development fallback only. Render production requires PostgreSQL.
+    runScheduledAgentCycle('service_start').catch(error=>console.error('Agent scheduler startup error:',error.message));
+    runAutoSeoMetadataIfDue('service_start').catch(error=>console.error('Automatic SEO metadata startup error:',error.message));
+    runScheduledSeoReviewIfDue('service_start').catch(error=>console.error('Scheduled SEO review startup error:',error.message));
+    const fallback=setInterval(()=>{runScheduledAgentCycle('15_minute_check').catch(error=>console.error('Agent scheduler interval error:',error.message));runAutoSeoMetadataIfDue('15_minute_check').catch(error=>console.error('Automatic SEO metadata interval error:',error.message));runScheduledSeoReviewIfDue('15_minute_check').catch(error=>console.error('Scheduled SEO review interval error:',error.message));},15*60*1000);
+    if (typeof fallback.unref==='function') fallback.unref();
+    return;
+  }
+  const tick = async () => {
+    try {
+      await enqueueDurableScheduledJobs();
+      await processDurableScheduledJobs();
+    } catch (error) {
+      console.error('Durable scheduled worker tick failed:', error.message);
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 15 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
 }
 
 app.post('/api/automation/run', requireAuth, limited('automation', 5, 60 * 60 * 1000), aiDailyBudget, async (req, res) => {
