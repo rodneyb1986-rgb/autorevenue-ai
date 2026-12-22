@@ -55,7 +55,8 @@
       '<td>' + esc(product.sku || '—') + '</td>' +
       '<td class="hseo-field">' + esc(product.pageTitle || 'Missing') + '</td>' +
       '<td class="hseo-field">' + esc(product.metaDescription || 'Missing') + '</td>' +
-      '<td><button class="hseo-button primary" data-propose="' + esc(product.id) + '">Generate recommendation</button></td>' +
+      '<td><button class="hseo-button primary" data-mode="catalog" data-propose="' + esc(product.id) + '">Catalog draft</button> ' +
+      '<button class="hseo-button" data-propose="' + esc(product.id) + '">AI recommendation</button></td>' +
       '</tr>').join('');
     $('products').querySelectorAll('[data-propose]').forEach(button => {
       button.addEventListener('click', () => generateProposal(button.dataset.propose, button));
@@ -125,19 +126,23 @@
     if (publish) publish.addEventListener('click', publishProposal);
   }
   async function generateProposal(id, button) {
-    button.disabled = true;
+    const originalLabel = button.textContent;
+    const catalog = button.dataset.mode === 'catalog';
+    const controls = $('products').querySelectorAll('[data-propose]');
+    controls.forEach(control => { control.disabled = true; });
+    activeProposal = null;
     button.textContent = 'Generating…';
     $('proposal-area').textContent = 'Reviewing the product details and any exact-page Search Console evidence…';
     try {
       const result = await api('/api/hayspear/products/' + encodeURIComponent(id) + '/proposal', {
-        method: 'POST', body: '{}'
+        method: 'POST', body: JSON.stringify(catalog ? { mode: 'catalog' } : {})
       });
       renderProposal(result);
     } catch (error) {
       $('proposal-area').textContent = error.message;
     } finally {
-      button.disabled = false;
-      button.textContent = 'Generate recommendation';
+      controls.forEach(control => { control.disabled = false; });
+      button.textContent = originalLabel;
     }
   }
   async function publishProposal() {
