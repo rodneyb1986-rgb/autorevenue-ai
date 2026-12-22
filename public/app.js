@@ -417,7 +417,7 @@ async function refreshAgentStatus(){
  renderAgentSnapshot(result,result.lastRun);
  if(worker?.workerReady){
   const counts=worker.counts||{};
-  const status=$('#agent-schedule-status');
+  const status=$('#agent-worker-status');
   if(status)status.textContent='Persistent worker · '+Number(counts.queued||0)+' queued · '+Number(counts.running||0)+' running · '+Number(counts.failed||0)+' failed';
  }
  await refreshPersistentAgentTasks();
