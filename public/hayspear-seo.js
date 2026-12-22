@@ -173,5 +173,28 @@
   $('previous').addEventListener('click', () => loadProducts(Math.max(1, currentPage - 1)));
   $('next').addEventListener('click', () => loadProducts(currentPage + 1));
   if (!token) status('Sign in at /admin, then open this page again.', false);
-  else checkConnections();
+  else {
+    checkConnections();
+    loadSearchReview();
+  }
+  async function loadSearchReview() {
+    const target = $('search-review');
+    if (!target) return;
+    try {
+      const {status,report} = await api('/api/hayspear/search-review');
+      if (!report) {
+        target.textContent = status === 'failed' ? 'Search review failed. Check access to sc-domain:hayspear.com.' :
+          'No report yet. Daily checks require a connected Search Console account. Job status · ' + status;
+        return;
+      }
+      const line = row => '<p><a style="color:#8ddcf0;overflow-wrap:anywhere" href="https://hayspear.com' +
+        esc(row.path) + '/" target="_blank" rel="noopener noreferrer">' + esc(row.path.slice(1).replaceAll('-', ' ')) +
+        '</a><br>' + Number(row.clicks) + ' clicks · ' + Number(row.impressions) + ' impressions · ' +
+        (100 * row.ctr).toFixed(1) + '% CTR · position ' + Number(row.position).toFixed(1) + '</p>';
+      target.innerHTML = '<p>' + esc(report.startDate) + ' through ' + esc(report.endDate) + ' · Latest job ' + esc(status) +
+        '</p><h3>Metal buildings</h3>' + (report.building ? line(report.building) : '<p>No matching page in the returned search results.</p>') +
+        '<h3>Pages to review</h3><p>At least 500 impressions, under 2% click-through and an average position of 15 or better.</p>' +
+        (report.opportunities.map(line).join('') || '<p>No matching pages.</p>');
+    } catch { target.textContent = 'Search review unavailable. You can still use the catalog below.'; }
+  }
 })();
