@@ -1470,6 +1470,27 @@ app.put('/api/customer/automation/settings', customerSession, limited('customer-
   } catch(error) { console.error('Customer automation settings update failed:',error.message); res.status(503).json({error:'Could not save customer automation settings.'}); }
 });
 
+app.get('/api/customer/work', customerSession, async (req,res) => {
+  try {
+    if(!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant=await customerSeoTenant(req.customerEmail);
+    const [jobs,reports,proposals]=await Promise.all([
+      pool.query('SELECT j.id,j.status,j.error_message,j.created_at,j.updated_at,p.name AS project_name FROM autorevenue_ai_seo_audit_jobs j JOIN autorevenue_ai_seo_projects p ON p.id=j.project_id AND p.customer_id=j.customer_id WHERE j.customer_id=$1 ORDER BY j.created_at DESC LIMIT 25',[tenant.id]),
+      pool.query('SELECT r.id,r.report_type,r.created_at,p.name AS project_name FROM autorevenue_ai_seo_reports r JOIN autorevenue_ai_seo_projects p ON p.id=r.project_id AND p.customer_id=r.customer_id WHERE r.customer_id=$1 ORDER BY r.created_at DESC LIMIT 25',[tenant.id]),
+      pool.query('SELECT id,product_name,status,created_at,updated_at FROM autorevenue_ai_hayspear_seo_proposals WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 25',[tenant.id])
+    ]);
+    const items=[
+      ...jobs.rows.map(x=>({id:x.id,type:'seo_audit',title:'SEO audit',project:x.project_name,status:x.status,detail:x.error_message||null,createdAt:x.created_at,updatedAt:x.updated_at})),
+      ...reports.rows.map(x=>({id:x.id,type:'seo_report',title:String(x.report_type||'SEO report').replace(/_/g,' '),project:x.project_name,status:'completed',detail:null,createdAt:x.created_at,updatedAt:x.created_at})),
+      ...proposals.rows.map(x=>({id:x.id,type:'seo_proposal',title:'SEO improvement proposal',project:x.product_name,status:x.status,detail:null,createdAt:x.created_at,updatedAt:x.updated_at}))
+    ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,50);
+    res.set('Cache-Control','no-store').json({ok:true,items,summary:{total:items.length,active:items.filter(x=>['queued','running'].includes(x.status)).length,completed:items.filter(x=>['completed','published'].includes(x.status)).length,needsAttention:items.filter(x=>x.status==='failed').length}});
+  } catch(error) {
+    console.error('Customer work center load failed:',error.message);
+    res.status(503).json({error:'Your work history is temporarily unavailable.'});
+  }
+});
+
 app.get('/api/customer/account', customerSession, (req,res) => {
   const email = req.customerEmail;
   const orders = (state.orders || []).filter(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid').map(o => ({

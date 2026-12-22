@@ -184,3 +184,15 @@ test('customer automation settings cannot raise the global SEO permission ceilin
   assert.match(server, /typeof masterEnabled!=='boolean'/);
   assert.match(server, /level<0\|\|level>4/);
 });
+
+test('customer work history is tenant-scoped and exposes only customer-owned SEO work', () => {
+  assert.match(server, /app\.get\('\/api\/customer\/work', customerSession/);
+  assert.match(server, /WHERE j\.customer_id=\$1/);
+  assert.match(server, /WHERE r\.customer_id=\$1/);
+  assert.match(server, /WHERE customer_id=\$1 ORDER BY created_at DESC LIMIT 25/);
+  assert.match(server, /Cache-Control','no-store'/);
+  assert.match(html, /data-portal-tab=["']portal-work["']/);
+  assert.match(html, /id=["']customer-work-list["']/);
+  assert.match(script, /api\(['"]\/api\/customer\/work['"]\)/);
+  assert.match(script, /async function loadWorkHistory/);
+});
