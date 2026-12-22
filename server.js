@@ -1449,7 +1449,7 @@ app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
       pool.query("SELECT id,job_type,status,attempts,max_attempts,run_at,created_at,updated_at,completed_at,last_error,result FROM autorevenue_ai_jobs ORDER BY created_at DESC LIMIT 20")
     ]);
     const summary = Object.fromEntries(counts.rows.map(row => [row.status, Number(row.count)]));
-    res.set('Cache-Control','no-store').json({ok:true,workerReady:true,mode:'postgres_durable_queue',pollIntervalSeconds:15,counts:summary,recentJobs:recent.rows});
+    res.set('Cache-Control','no-store').json({ok:true,workerReady:true,mode:'postgres_durable_queue',pollIntervalSeconds:60,counts:summary,recentJobs:recent.rows});
   } catch (error) {
     console.error('Scheduled worker status failed:', error.message);
     res.status(503).json({ok:false,workerReady:false,reason:'Could not read scheduled queue status.'});
@@ -1739,9 +1739,11 @@ async function enqueueDurableScheduledJobs() {
   if (!pool || !storageReady) return;
   const queue = createDurableJobQueue(pool, { leaseSeconds: 900, maxAttempts: 5 });
   const dayBucket = Math.floor(Date.now() / 86400000);
-  await queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket);
-  await queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket);
-  await queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket);
+  await Promise.all([
+    queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
+    queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
+    queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
+  ]);
 }
 function startAgentScheduler() {
   if (!pool) {
@@ -1762,7 +1764,7 @@ function startAgentScheduler() {
     }
   };
   tick();
-  const timer = setInterval(tick, 15 * 1000);
+  const timer = setInterval(tick, 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }
 
