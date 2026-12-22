@@ -237,6 +237,8 @@ test('PR60 PG integration', {skip: !process.env.DATABASE_URL || new URL(process.
    state={agentTasks:[task('a'),task('b',9)]};
    assert.equal(await enqueueEvidence(q,state.agentTasks),2);
    assert.equal(await enqueueEvidence(other,state.agentTasks),0);
+   // PostgreSQL now() is frozen at BEGIN, earlier than JS enqueue timestamps.
+   await db.query("UPDATE pg_temp.autorevenue_ai_jobs SET run_at=now()-interval '1 minute'");
    const job=await q.claim(), second=await other.claim();
    assert.notEqual(job.id,second.id);
    assert.equal(await q.claim(),null);
