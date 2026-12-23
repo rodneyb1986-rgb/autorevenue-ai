@@ -1,4 +1,5 @@
 require('dotenv').config();
+const membership = require('./lib/seo-membership');
 const express = require('express');
 const Stripe = require('stripe');
 const { isStripeTestKey } = require('./lib/stripe-mode');
@@ -92,6 +93,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
     claimedEventId = event.id;
     const claim = await pool.query(`INSERT INTO autorevenue_ai_stripe_events (event_id, event_type, status, created_at, updated_at) VALUES ($1, $2, 'processing', now(), now()) ON CONFLICT (event_id) DO UPDATE SET status = 'processing', updated_at = now() WHERE autorevenue_ai_stripe_events.status = 'failed' OR (autorevenue_ai_stripe_events.status = 'processing' AND autorevenue_ai_stripe_events.updated_at < now() - interval '10 minutes') RETURNING event_id`, [event.id, event.type]);
     if (!claim.rowCount) return res.json({ received: true, duplicate: true });
+    if (await membership.sync(pool,stripe,event)) {
+      await pool.query("UPDATE autorevenue_ai_stripe_events SET status='processed',processed_at=now(),updated_at=now() WHERE event_id=$1",[claimedEventId]);
+      return res.json({received:true});
+    }
     const next = structuredClone(state);
     const now = new Date().toISOString();
     if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
@@ -119,7 +124,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
       if (order.paymentStatus === 'paid' && !next.revenue.some(x => x.checkoutSessionId === session.id)) {
         next.revenue.unshift({ id: crypto.randomUUID(), checkoutSessionId: session.id, type: 'Income', amount: order.amountTotal, source: 'Stripe sale: ' + (order.productName || 'Product') + ' (' + order.currency + ')', date: now.slice(0, 10), recordedAt: now });
       }
-      if (session.mode === 'subscription' && session.subscription) {
+      if (session.mode === 'subscription' && session.subscription && session.payment_status === 'paid') {
         const subId = typeof session.subscription === 'string' ? session.subscription : session.subscription.id;
         if (!next.subscriptions.some(x => x.stripeSubscriptionId === subId)) next.subscriptions.unshift({
           stripeSubscriptionId: subId, customerId: order.customerId, customerEmail: order.customerEmail,
@@ -255,6 +260,9 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_article_drafts (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('ready_for_approval','publishing','published','rejected','blocked','verification_failed')), slug text NOT NULL, title text NOT NULL, target_query text NOT NULL, content_hash text NOT NULL, article jsonb NOT NULL, validation jsonb NOT NULL DEFAULT '{}'::jsonb, approved_at timestamptz, published_url text, commit_sha text, verification jsonb, error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_seo_article_drafts_created_idx ON autorevenue_ai_seo_article_drafts(created_at DESC)');
+    await pool.query(membership.schema);
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_login_tokens (token_hash text PRIMARY KEY,email text NOT NULL,expires_at timestamptz NOT NULL,created_at timestamptz DEFAULT now(),used_at timestamptz)");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_sessions (token_hash text PRIMARY KEY,email text NOT NULL,expires_at timestamptz NOT NULL,created_at timestamptz DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, master_enabled boolean NOT NULL DEFAULT true, seo_level integer NOT NULL DEFAULT 2 CHECK (seo_level BETWEEN 0 AND 4), autonomy_mode text NOT NULL DEFAULT 'approval' CHECK (autonomy_mode = 'approval'), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now(), scope text NOT NULL DEFAULT 'webmasters.readonly')");
@@ -545,7 +553,15 @@ async function customerSession(req, res, next) {
     if (!result.rowCount) return res.status(401).json({error:'Please sign in again.'});
     req.customerEmail = result.rows[0].email;
     req.customerSessionHash = hash;
-    next();
+    res.set('Cache-Control','no-store');
+    if (/^\/api\/customer\/seo\/hayspear/i.test(req.path) && !isSeoPilotEmail(req.customerEmail))
+      return res.status(403).json({error:'This integration requires an authorized pilot account.'});
+    const row=await membership.read(pool,req.customerEmail);
+    membership.context.run(row||{},()=>{
+      if (/^\/api\/customer\/seo\//i.test(req.path) && !req.path.endsWith('/sync') && !getCustomerSeoEntitlement(req.customerEmail))
+        return res.status(403).json({error:'SEO Super Agent access has ended. Open billing to upgrade or restore your subscription.'});
+      next();
+    });
   } catch (error) {
     console.error('Customer session validation failed:', error.message);
     res.status(503).json({error:'Customer sign-in is temporarily unavailable.'});
@@ -557,10 +573,7 @@ app.get('/lead.html', (req,res) => res.status(404).type('text/plain').send('Not 
 app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 1000), async (req,res) => {
   const email = normalizeCustomerEmail(req.body?.email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:'Enter a valid email address.'});
-  const eligible = isSeoPilotEmail(email) ||
-    (state.orders || []).some(o => normalizeCustomerEmail(o.customerEmail) === email && o.paymentStatus === 'paid') ||
-    (state.subscriptions || []).some(x => normalizeCustomerEmail(x.customerEmail) === email);
-  if (eligible) {
+  try {
     if (!pool) return res.status(503).json({error:'Customer sign-in requires persistent storage.'});
     const raw = crypto.randomBytes(32).toString('hex');
     await pool.query('DELETE FROM autorevenue_ai_customer_login_tokens WHERE expires_at<now() OR used_at IS NOT NULL');
@@ -568,11 +581,11 @@ app.post('/api/customer/request-link', limited('customer-link', 5, 15 * 60 * 100
       'INSERT INTO autorevenue_ai_customer_login_tokens (token_hash,email,expires_at) VALUES ($1,$2,now()+make_interval(mins => 15))',
       [sha256(raw),email]
     );
-    try { await sendCustomerMagicLink(email,raw); }
-    catch (error) { console.error('Customer sign-in email failed:',error.message); }
+    await sendCustomerMagicLink(email,raw);
+    res.json({ok:true,message:'Check your inbox for a secure sign-in link.'});
+  } catch {
+    res.status(503).json({error:'Unable to send a sign-in link right now. Please retry.'});
   }
-  // Same response whether or not an account exists; do not disclose account membership.
-  res.json({ok:true,message:'If this email matches an eligible customer account, a secure sign-in link will arrive shortly.'});
 });
 app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1000), async (req,res) => {
   const raw = String(req.body?.token || '');
@@ -590,6 +603,9 @@ app.post('/api/customer/verify-link', limited('customer-verify', 10, 15 * 60 * 1
       await client.query('ROLLBACK');
       return res.status(400).json({error:'This sign-in link is invalid or expired. Request a new one.'});
     }
+    const email=claimed.rows[0].email;
+    await membership.register(client,email,!isSeoPilotEmail(email) &&
+      !state.subscriptions.some(x=>normalizeCustomerEmail(x.customerEmail)===email && /seo/i.test(x.productName)));
     await client.query(
       'INSERT INTO autorevenue_ai_customer_sessions (token_hash,email,expires_at) VALUES ($1,$2,now()+make_interval(days => 30))',
       [sessionHash,claimed.rows[0].email]
@@ -610,7 +626,7 @@ app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync',
   try {
     if (isSeoPilotEmail(req.customerEmail)) {
       const entitlement = getCustomerSeoEntitlement(req.customerEmail);
-      return res.set('Cache-Control','no-store').json({ok:true,pilot:true,billing:'no_charge',plan:{id:entitlement.tier.id,name:entitlement.pilot?'SEO Super Agent Premium Management':entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':'subscription'}});
+      return res.set('Cache-Control','no-store').json({ok:true,pilot:true,billing:'no_charge',plan:{id:entitlement.tier.id,name:entitlement.pilot?'SEO Super Agent':entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':entitlement.trial?'trial':'subscription'}});
     }
     const stripe = getStripeClient();
     if (String(process.env.STRIPE_MODE || 'test').trim().toLowerCase() !== 'test') return res.status(403).json({error:'Subscription recovery is enabled only on the isolated test service.'});
@@ -618,7 +634,7 @@ app.post('/api/customer/seo/sync', customerSession, limited('customer-seo-sync',
     const customer = customers.data.find(c => normalizeCustomerEmail(c.email) === normalizeCustomerEmail(req.customerEmail));
     if (!customer) return res.status(404).json({error:'No Stripe customer matches this signed-in email.'});
     const subscriptions = await stripe.subscriptions.list({customer:customer.id,status:'all',limit:100});
-    const active = subscriptions.data.filter(sub => ['active','trialing'].includes(sub.status) &&
+    const active = subscriptions.data.filter(sub => sub.metadata?.productKey!==membership.productKey && ['active','trialing'].includes(sub.status) &&
       normalizeCustomerEmail(sub.metadata?.customerEmail || customer.email) === normalizeCustomerEmail(req.customerEmail) &&
       (/^autorevenue-seo-/.test(String(sub.metadata?.productKey || '')) || /seo/i.test(String(sub.metadata?.productName || '')))
     );
@@ -663,14 +679,20 @@ function isSeoPilotEmail(email) {
 function getCustomerSeoEntitlement(email) {
   if (isSeoPilotEmail(email)) {
     const tier = getSeoTier({ seoTier: process.env.SEO_PILOT_TIER || 'super_agent' });
-    if (tier) return { subscription: { customerEmail: normalizeCustomerEmail(email), status: 'active', productName: 'SEO Super Agent Premium Management Internal Pilot', productKey: 'autorevenue-seo-premium-management-999-month', pilot: true }, tier, pilot: true };
+    if (tier) return { subscription: { customerEmail: normalizeCustomerEmail(email), status: 'active', productName: 'SEO Super Agent Internal Pilot', productKey: 'autorevenue-seo-premium-management-999-month', pilot: true }, tier, pilot: true };
   }
   const subscription = getCustomerSeoSubscription(email);
   const tier = subscription ? getSeoTier(subscription) : null;
-  return subscription && tier ? { subscription, tier, pilot: false } : null;
+  if(subscription && tier) return {subscription,tier,pilot:false};
+  const row=membership.context.getStore();
+  const kind=membership.access(row);
+  if(row?.email!==email || kind==='inactive') return null;
+  return {subscription:{customerEmail:email,productName:'SEO Super Agent',status:row.status||'trialing'},
+    tier:getSeoTier({seoTier:'super_agent'}),trial:kind==='trial',pilot:false};
 }
 async function requireSeoEntitlement(email) {
-  return Boolean(getCustomerSeoEntitlement(email));
+  if(getCustomerSeoEntitlement(email)) return true;
+  return !membership.context.getStore() && membership.access(await membership.read(pool,email))!=='inactive';
 }
 async function customerSeoTenant(email) {
   if (!pool) throw new Error('Customer SEO workspace requires PostgreSQL storage.');
@@ -833,7 +855,7 @@ app.get('/api/customer/seo/projects', customerSession, async (req,res) => {
     const tenant = await customerSeoTenant(req.customerEmail);
     const result = await pool.query('SELECT p.id,p.name,p.website,p.created_at,(SELECT count(*)::int FROM autorevenue_ai_seo_reports r WHERE r.project_id=p.id AND r.customer_id=p.customer_id) AS report_count FROM autorevenue_ai_seo_projects p WHERE p.customer_id=$1 ORDER BY p.created_at DESC',[tenant.id]);
     const entitlement = getCustomerSeoEntitlement(req.customerEmail);
-    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.pilot?'SEO Super Agent Premium Management':entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':'subscription',limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays},capabilities:entitlement.tier.capabilities},projects:result.rows});
+    res.set('Cache-Control','no-store').json({ok:true,plan:{id:entitlement.tier.id,name:entitlement.pilot?'SEO Super Agent':entitlement.tier.name,pilot:Boolean(entitlement.pilot),billing:entitlement.pilot?'no_charge':entitlement.trial?'trial':'subscription',limits:{maxProjects:entitlement.tier.maxProjects,auditsPerMonth:entitlement.tier.auditsPerMonth,monitoring:entitlement.tier.monitoring,monitoringFrequencyDays:entitlement.tier.monitoringFrequencyDays},capabilities:entitlement.tier.capabilities},projects:result.rows});
   } catch(error) { console.error('Customer SEO projects failed:',error.message); res.status(503).json({error:'Customer SEO workspace is temporarily unavailable.'}); }
 });
 // Read-only Hayspear catalog connection check. Credentials remain server-side.
@@ -1509,7 +1531,22 @@ app.get('/api/customer/account', customerSession, (req,res) => {
   const subscriptions = (state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === email).map(x => ({
     productName:x.productName || 'Subscription',status:x.status || 'unknown',currentPeriodEnd:x.currentPeriodEnd || null,cancelAtPeriodEnd:Boolean(x.cancelAtPeriodEnd)
   }));
-  res.json({email,orders,subscriptions});
+  const row=membership.context.getStore();
+  const plan=getCustomerSeoEntitlement(email);
+  if(row.subscription) subscriptions.unshift({productName:'SEO Super Agent',status:row.status,currentPeriodEnd:row.paid_until,cancelAtPeriodEnd:row.ending});
+  res.json({email,orders,subscriptions,access:plan?.trial?'trial':plan?'active':'inactive',
+    trialEnd:row.trial_end,ending:row.ending,paidUntil:row.paid_until,
+    canUpgrade:!!row.email && (!plan||plan.trial) && (!row.subscription||['incomplete_expired','canceled'].includes(row.status))});
+});
+app.post('/api/customer/upgrade', customerSession, limited('seo-upgrade',6,600000), async(req,res)=>{
+  try {
+    const plan=getCustomerSeoEntitlement(req.customerEmail);
+    if(req.body?.confirmMonthlyUsd!==456 || (plan&&!plan.trial))
+      return res.status(409).json({error:'Confirm the $456 monthly plan or manage your current subscription.'});
+    const url=await membership.upgrade(pool,getStripeClient(),req.customerEmail,new URL(process.env.APP_BASE_URL).origin);
+    if(!url) return res.status(409).json({error:'Checkout is processing or a subscription already exists. Refresh your account.'});
+    res.json({url});
+  }catch{res.status(503).json({error:'Checkout is temporarily unavailable.'});}
 });
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
@@ -1518,6 +1555,9 @@ app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
     const matchingSubs = (state.subscriptions || []).filter(x => normalizeCustomerEmail(x.customerEmail) === req.customerEmail);
     let ids = [...new Set(matchingOrders.filter(o => o.customerId).map(o => o.customerId)
       .concat(matchingSubs.filter(x => x.customerId).map(x => x.customerId)))];
+    const member=membership.context.getStore();
+    if(member.customer) ids=[member.customer];
+    if(!ids.length && !matchingOrders.length && !matchingSubs.length) return res.status(404).json({error:'No billing account yet.'});
     if (ids.length > 1) return res.status(409).json({error:'Billing access needs support because this email is linked to more than one billing customer.'});
     // One-time Checkout payments may not create a Stripe Customer. Recover an existing
     // customer by the verified email, or create one only after the owner has signed in
@@ -3745,7 +3785,7 @@ app.post('/api/email/washburn-seo-proposal', requireAuth, requireDepartmentLevel
     '• Growth Keyword Strategy — $399 one-time: keyword clusters, page mapping and content roadmap.',
     '• Professional SEO Strategy — $799 one-time: technical review, competitor research and prioritized implementation plan.',
     '• SEO Super Agent Growth Management — $499/month: keyword monitoring, on-page recommendations and monthly reporting.',
-    '• SEO Super Agent Premium Management — $999/month: expanded technical and competitor monitoring, content roadmap and strategic review.',
+    '• SEO Super Agent — $999/month: expanded technical and competitor monitoring, content roadmap and strategic review.',
     '',
     'RECOMMENDED START',
     'Choose the one-time strategy package that matches your needs, or select monthly management for ongoing monitoring and recommendations.',
@@ -3760,7 +3800,7 @@ app.post('/api/email/washburn-seo-proposal', requireAuth, requireDepartmentLevel
     'AutoRevenue AI'
   ].join('\n');
   const escHtml = value => String(value).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
-  const htmlBody = '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;line-height:1.6;color:#172033"><h2>Washburn Company – SEO Audit &amp; Growth Proposal</h2><p>Hello,</p><p>I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.</p><h3>Initial audit findings</h3><p>The audit crawled 50 pages and identified 96 issue records:</p><ul><li>15 missing meta descriptions</li><li>2 missing H1 headings</li><li>2 duplicate meta descriptions</li><li>1 page with multiple H1 headings</li><li>50 heading-order skips</li><li>15 titles too long</li><li>7 meta descriptions too long</li><li>2 meta descriptions too short</li><li>1 title too short</li></ul><p>The crawl discovered another 380 URLs that were not crawled because it reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.</p><h3>Current search visibility estimates</h3><p>A third-party SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords. These are estimates, not verified Google Analytics or Search Console figures.</p><h3>Recommended improvements</h3><ol><li>Write unique meta descriptions for priority product and category pages.</li><li>Review long page titles and correct missing or multiple H1 headings.</li><li>Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.</li><li>Expand the crawl to review the remaining discovered URLs and prioritize additional issues.</li></ol><h3>Service options</h3><ul><li><strong>Starter Keyword Research — $149 one-time:</strong> focused keyword discovery and intent review.</li><li><strong>Growth Keyword Strategy — $399 one-time:</strong> keyword clusters, page mapping and content roadmap.</li><li><strong>Professional SEO Strategy — $799 one-time:</strong> technical review, competitor research and prioritized implementation plan.</li><li><strong>SEO Super Agent Growth Management — $499/month:</strong> keyword monitoring, on-page recommendations and monthly reporting.</li><li><strong>SEO Super Agent Premium Management — $999/month:</strong> expanded technical and competitor monitoring, content roadmap and strategic review.</li></ul><h3>Recommended starting point</h3><p>Select the one-time strategy package that matches your needs, or choose monthly management for ongoing monitoring and recommendations.</p><p>Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.</p><p>Any website changes, publishing, paid services or ongoing work would require separate approval.</p><p>If you would like to begin, choose the SEO Super Agent service that best matches your priorities.</p><p>Thank you,<br><strong>AutoRevenue AI</strong></p></div>';
+  const htmlBody = '<div style="font-family:Arial,sans-serif;max-width:680px;margin:auto;line-height:1.6;color:#172033"><h2>Washburn Company – SEO Audit &amp; Growth Proposal</h2><p>Hello,</p><p>I completed an initial SEO review of Hayspear.com and identified opportunities to improve search visibility and product-page presentation.</p><h3>Initial audit findings</h3><p>The audit crawled 50 pages and identified 96 issue records:</p><ul><li>15 missing meta descriptions</li><li>2 missing H1 headings</li><li>2 duplicate meta descriptions</li><li>1 page with multiple H1 headings</li><li>50 heading-order skips</li><li>15 titles too long</li><li>7 meta descriptions too long</li><li>2 meta descriptions too short</li><li>1 title too short</li></ul><p>The crawl discovered another 380 URLs that were not crawled because it reached its 50-page limit. A larger crawl is recommended before treating this as a complete site assessment.</p><h3>Current search visibility estimates</h3><p>A third-party SEO research platform estimates approximately 1,361 monthly organic visits and 889 ranking keywords. These are estimates, not verified Google Analytics or Search Console figures.</p><h3>Recommended improvements</h3><ol><li>Write unique meta descriptions for priority product and category pages.</li><li>Review long page titles and correct missing or multiple H1 headings.</li><li>Strengthen relevant category and service content, including auger repairs, tractor attachments and skid steer adapters.</li><li>Expand the crawl to review the remaining discovered URLs and prioritize additional issues.</li></ol><h3>Service options</h3><ul><li><strong>Starter Keyword Research — $149 one-time:</strong> focused keyword discovery and intent review.</li><li><strong>Growth Keyword Strategy — $399 one-time:</strong> keyword clusters, page mapping and content roadmap.</li><li><strong>Professional SEO Strategy — $799 one-time:</strong> technical review, competitor research and prioritized implementation plan.</li><li><strong>SEO Super Agent Growth Management — $499/month:</strong> keyword monitoring, on-page recommendations and monthly reporting.</li><li><strong>SEO Super Agent — $999/month:</strong> expanded technical and competitor monitoring, content roadmap and strategic review.</li></ul><h3>Recommended starting point</h3><p>Select the one-time strategy package that matches your needs, or choose monthly management for ongoing monitoring and recommendations.</p><p>Progress can be evaluated using organic impressions and clicks, keyword positions, page improvements and technical issue resolution. No specific rankings, traffic increases or sales outcomes are guaranteed.</p><p>Any website changes, publishing, paid services or ongoing work would require separate approval.</p><p>If you would like to begin, choose the SEO Super Agent service that best matches your priorities.</p><p>Thank you,<br><strong>AutoRevenue AI</strong></p></div>';
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -3789,8 +3829,7 @@ app.post('/api/public/seo-checkout', limited('public-seo-checkout', 12, 60 * 60 
       'autorevenue-seo-keyword-research-149',
       'autorevenue-seo-growth-strategy-399',
       'autorevenue-seo-professional-strategy-799',
-      'autorevenue-seo-growth-management-499-month',
-      'autorevenue-seo-premium-management-999-month'
+
     ]);
     if (!allowed.has(offer)) return res.status(400).json({error:'Choose a valid SEO Super Agent service.'});
     if (String(req.body?.websiteTrap || '').trim()) return res.status(400).json({error:'Unable to process this request.'});
@@ -3881,5 +3920,6 @@ async function ensureSeoServiceProducts() {
     console.log('SEO Super Agent five-tier catalogue synchronized.');
   } else console.log('SEO Super Agent service catalogue already current.');
 }
-initStorage().then(async () => { await ensureSeoServiceProducts(); const seedResult = await seedApprovedLamarProspects(state, saveState); if (seedResult.added) console.log('Approved Lamar prospect drafts seeded: ' + seedResult.added); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
+if(require.main!==module) module.exports={app,useTestDatabase(db){pool=db;storageReady=true;}};
+else initStorage().then(async () => { await ensureSeoServiceProducts(); const seedResult = await seedApprovedLamarProspects(state, saveState); if (seedResult.added) console.log('Approved Lamar prospect drafts seeded: ' + seedResult.added); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });
