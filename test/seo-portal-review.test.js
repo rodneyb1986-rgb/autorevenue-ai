@@ -38,7 +38,7 @@ for(const seoAccess of [false,true]){
   test('portal restricts pilot view for seoAccess='+seoAccess,async()=>{
     const {document,fields}=ui();
     const requests=[];
-    vm.runInNewContext(script('customer-portal.js'),{
+    vm.runInNewContext(script('pilot-history.js'),{
       document,location:{search:''},URLSearchParams,
       sessionStorage:{getItem:()=> 'fixture'},
       fetch:async url=>{
@@ -50,4 +50,17 @@ for(const seoAccess of [false,true]){
     assert.equal(fields['pilot-seo'].classList.hidden,!seoAccess);
     assert.equal(requests.includes('/api/customer/seo/dashboard'),seoAccess);
   });
+}
+
+for(const seoAccess of [true,false]){
+ test('new portal limits the pilot history link to authorized users '+seoAccess,async()=>{
+  const {document,fields}=ui();
+  document.querySelectorAll=()=>[];
+  vm.runInNewContext(script('customer-portal.js'),{
+    document,location:{search:''},URLSearchParams,sessionStorage:{getItem:()=> 'fixture'},
+    fetch:async()=>({ok:true,text:async()=>JSON.stringify({email:'qa@example.invalid',orders:[],subscriptions:[],seoAccess,access:'inactive'})})
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(fields['legacy-history'].hidden,!seoAccess);
+ });
 }
