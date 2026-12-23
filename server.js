@@ -1127,7 +1127,7 @@ app.get('/api/seo/google/callback',async(req,res)=>{
     const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
     const next=structuredClone(state);next.googleOAuth={refreshTokenEncrypted:encrypted,connectedAt:new Date().toISOString(),scope:'webmasters.readonly'};
     await saveState(next);
-    res.redirect('/?google_oauth=connected#seo');
+    res.redirect('/admin?google_oauth=connected#seo');
   }catch(error){console.error('Google Search Console OAuth callback failed:',error.message);res.status(400).send('Google connection failed: '+String(error.message||'OAuth error').slice(0,250)+'. Return to AutoRevenue AI and try again.');}
 });
 app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
@@ -1753,7 +1753,10 @@ async function processDurableScheduledJobs() {
         }
         if (result?.ok === false || result?.error) throw new Error(String(result.error || 'Scheduled job reported an unsuccessful result.'));
         const completed = await queue.complete(job.id, result || { ok: true });
-        if (completed) processed++;
+        if (completed) {
+          processed++;
+          if (job.job_type === 'hayspear.search') console.log('Hayspear search completed', result.startDate, result.endDate);
+        }
         else console.warn('Scheduled job lease expired before completion:', job.id);
       } catch (error) {
         await queue.fail(job, error);
@@ -1771,7 +1774,7 @@ async function enqueueDurableScheduledJobs() {
   const dayBucket = Math.floor(Date.now() / 86400000);
   await Promise.all([
     ...((state.googleOAuth?.refreshTokenEncrypted || process.env.GOOGLE_SERVICE_ACCOUNT_JSON) ?
-      [queue.enqueue('hayspear.search', {}, 'hayspear-search:' + dayBucket)] : []),
+      [queue.enqueue('hayspear.search', {}, 'hayspear-search:v2:' + dayBucket + ':' + (state.googleOAuth?.connectedAt || 'service'))] : []),
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
     queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
