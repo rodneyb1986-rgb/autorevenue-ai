@@ -64,3 +64,11 @@ test('live checkout uses only the reviewed monthly price and rejects mismatched 
  live.items.data[0].price.id=c.line_items[0].price;
  assert.equal(m.snapshot(live).status,'active');
 });
+test('live Stripe checks accept the production service ID even after a rename and reject integration',()=>{
+ const code=require('node:fs').readFileSync(require.resolve('../server'),'utf8');
+ const fn=code.match(/function stripeKeyMatchesMode[^]*?\n\}/)[0];
+ const verify=id=>require('node:vm').runInNewContext('('+fn+')',{process:{env:{RENDER_SERVICE_ID:id,RENDER_SERVICE_NAME:'renamed'}}});
+ assert.equal(verify('srv-dbuhog4ipgvc738vd7dg')('sk_live_fixture','live'),true);
+ assert.equal(verify('srv-dcf0n66tlv9c73c0hovg')('sk_live_fixture','live'),false);
+ assert.equal(verify('srv-dbuhog4ipgvc738vd7dg')('sk_test_fixture','live'),false);
+});

@@ -24,7 +24,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 function stripeKeyMatchesMode(key, mode) {
   if (!key || !['test', 'live'].includes(mode)) return false;
-  if (mode==='live' && process.env.RENDER_SERVICE_NAME!=='autorevenue-ai') return false;
+  if (mode==='live' && process.env.RENDER_SERVICE_ID && process.env.RENDER_SERVICE_ID!=='srv-dbuhog4ipgvc738vd7dg') return false;
   const prefixes = mode === 'live' ? ['sk_live_', 'rk_live_'] : ['sk_test_', 'rk_test_'];
   return prefixes.some(prefix => key.startsWith(prefix));
 }
