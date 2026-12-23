@@ -92,8 +92,12 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
     if (!pool) return res.status(503).send('Persistent storage is required for safe webhook processing.');
     claimedEventId = event.id;
     const claim = await pool.query(`INSERT INTO autorevenue_ai_stripe_events (event_id, event_type, status, created_at, updated_at) VALUES ($1, $2, 'processing', now(), now()) ON CONFLICT (event_id) DO UPDATE SET status = 'processing', updated_at = now() WHERE autorevenue_ai_stripe_events.status = 'failed' OR (autorevenue_ai_stripe_events.status = 'processing' AND autorevenue_ai_stripe_events.updated_at < now() - interval '10 minutes') RETURNING event_id`, [event.id, event.type]);
-    if (!claim.rowCount) return res.json({ received: true, duplicate: true });
-    if (await membership.sync(pool,stripe,event)) {
+    if (!claim.rowCount) {
+      const seen=await pool.query('SELECT status FROM autorevenue_ai_stripe_events WHERE event_id=$1',[event.id]);
+      if(seen.rows[0]?.status!=='processed') return res.status(503).send('Event processing in progress.');
+      return res.json({ received: true, duplicate: true });
+    }
+    if (await membership.sync(pool,stripe,event) || event.data.object.metadata?.productKey===membership.productKey) {
       await pool.query("UPDATE autorevenue_ai_stripe_events SET status='processed',processed_at=now(),updated_at=now() WHERE event_id=$1",[claimedEventId]);
       return res.json({received:true});
     }
@@ -2269,6 +2273,8 @@ app.post('/api/commerce/checkout', requireAuth, limited('checkout', 30, 60 * 60 
   try {
     const product = (state.products || []).find(x => x.id === String(req.body?.productId || '') && x.active);
     if (!product) return res.status(404).json({ error: 'Active product not found.' });
+    if(product.billing==='subscription' && /^autorevenue-seo-/.test(product.key))
+      return res.status(409).json({error:'Upgrade through the signed-in customer portal.'});
     const stripe = getStripeClient();
     let parsedBaseUrl;
     try { parsedBaseUrl = new URL(String(process.env.APP_BASE_URL || '').trim()); } catch { return res.status(503).json({ error: 'Set APP_BASE_URL to the HTTPS AutoRevenue AI test URL in Render.' }); }
@@ -3884,10 +3890,8 @@ async function ensureSeoServiceProducts() {
     { key:'autorevenue-seo-keyword-research-149', name:'SEO Super Agent Starter Keyword Research', description:'One-time keyword discovery and intent research with a focused opportunity list and research summary. No ranking or traffic guarantees.', amount:149, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing SEO Super Agent Starter Keyword Research. We will confirm your website, target audience, service area and priority offerings, then prepare a focused keyword research deliverable. This is a one-time research service; implementation is not included unless separately agreed.' },
     { key:'autorevenue-seo-growth-strategy-399', name:'SEO Super Agent Growth Keyword Strategy', description:'One-time strategic keyword and page mapping, search-intent grouping, priority recommendations and an actionable content roadmap.', amount:399, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing SEO Super Agent Growth Keyword Strategy. Please provide your website, primary products/services, target audience and locations, and priority competitors. We will prepare keyword clusters, page mapping, intent notes and a prioritized content roadmap. Website changes and publishing are not included without separate approval.' },
     { key:'autorevenue-seo-professional-strategy-799', name:'SEO Super Agent Professional SEO Strategy', description:'Comprehensive one-time SEO strategy including technical review, competitor research, keyword-to-page mapping, content roadmap and prioritized implementation plan.', amount:799, billing:'one_time', interval:null, deliveryContent:'Thank you for purchasing SEO Super Agent Professional SEO Strategy. We will coordinate your website, business goals, target audience, competitors and available analytics/Search Console data to prepare a comprehensive strategy and prioritized implementation plan. Direct website changes, publishing and third-party costs require separate approval.' },
-    { key:'autorevenue-seo-growth-management-499-month', name:'AutoRevenue SEO Growth', description:'Monthly SEO Growth subscription: up to 3 website projects, 8 technical audits per month and scheduled website monitoring every 30 days. Includes saved reports and approval-first recommendations; no guaranteed rankings, traffic or sales.', amount:499, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to AutoRevenue SEO Growth. We will onboard your website, goals, priority pages and analytics/Search Console data, then deliver monthly SEO monitoring, on-page recommendations, content planning and a performance report. Website edits, publishing and paid third-party work require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' },
-    { key:'autorevenue-seo-premium-management-999-month', name:'SEO Super Agent', description:'Monthly SEO Super Agent subscription: up to 10 website projects, 30 technical audits per month and scheduled website monitoring every 7 days. Includes saved reports and approval-first recommendations; no guaranteed rankings, traffic or sales.', amount:999, billing:'subscription', interval:'month', deliveryContent:'Thank you for subscribing to SEO Super Agent. We will onboard your website, goals, target markets, competitors and available analytics/Search Console data. The monthly service includes expanded technical and competitor monitoring, strategic keyword development, content roadmap, optimization priorities and a performance review. Website edits, publishing and third-party costs require agreed scope and your approval. Rankings, traffic and sales are not guaranteed. Your subscription renews monthly until canceled.' }
   ];
-  const legacyKeys = new Set(['ai-seo-audit-49','ai-seo-optimization-99-month','ai-seo-premium-199-month']);
+  const legacyKeys = new Set(['autorevenue-seo-growth-management-499-month','autorevenue-seo-premium-management-999-month','ai-seo-audit-49','ai-seo-optimization-99-month','ai-seo-premium-199-month']);
   const next = structuredClone(state);
   next.products = Array.isArray(next.products) ? next.products : [];
   let changed = false;
@@ -3914,10 +3918,10 @@ async function ensureSeoServiceProducts() {
     }
   }
   if (changed) {
-    next.activity.unshift({message:'Updated SEO Super Agent service catalogue to five approved price tiers; legacy offers retired from new checkout',at:new Date().toISOString()});
+    next.activity.unshift({message:'Updated SEO Super Agent service catalogue to three one-time packages and a portal subscription; legacy offers retired from new checkout',at:new Date().toISOString()});
     next.activity = next.activity.slice(0,100);
     await saveState(next);
-    console.log('SEO Super Agent five-tier catalogue synchronized.');
+    console.log('SEO Super Agent catalogue synchronized.');
   } else console.log('SEO Super Agent service catalogue already current.');
 }
 if(require.main!==module) module.exports={app,useTestDatabase(db){pool=db;storageReady=true;}};

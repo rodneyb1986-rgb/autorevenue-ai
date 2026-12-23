@@ -105,9 +105,18 @@ test('SEO service page offer keys match the server checkout allowlist', () => {
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const offers = [...page.matchAll(/data-offer=["']([^"']+)["']/g)].map(match => match[1]);
   const uniqueOffers = [...new Set(offers)];
-  assert.equal(uniqueOffers.length, 5, 'service page must expose five unique approved offers');
-  for (const offer of uniqueOffers) {
-    assert.ok(offer.startsWith('autorevenue-seo-'), offer + ' must use the approved product-key prefix');
-    assert.ok(server.includes("'" + offer + "'"), offer + ' must be accepted by the server checkout allowlist');
+  const allowed = server.split("app.post('/api/public/seo-checkout'")[1].split('if (!allowed.has')[0];
+  const keys = [...allowed.matchAll(/'(autorevenue-seo-[^']+)'/g)].map(m=>m[1]);
+  assert.deepEqual(uniqueOffers.sort(), [
+    'autorevenue-seo-growth-strategy-399','autorevenue-seo-keyword-research-149','autorevenue-seo-professional-strategy-799'
+  ]);
+  assert.deepEqual(keys.sort(),uniqueOffers);
+  for(const file of ['seo-services.html','marketing.html','customer-portal.html','monthly-seo-management.html','how-much-does-seo-cost-small-business.html']){
+    const html=readPublic(file);
+    assert.match(html,/SEO Super Agent/);
+    assert.match(html,/\$456/);
+    assert.doesNotMatch(html,/\$(499|999)\b/);
   }
+  assert.match(page,/href="\/customer-portal.html">Start a 14-day free trial/);
+  assert.match(server,/app.post\('\/api\/customer\/upgrade', customerSession/);
 });

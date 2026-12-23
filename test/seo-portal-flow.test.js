@@ -13,12 +13,28 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await client.query('SET search_path TO pg_temp, pg_catalog');
   await client.query(m.schema.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   // Use the same DDL as startup in a session with no access via search_path to app tables.
-  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|rate_limits) .*?)["']\);/g)){
+  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits) .*?)["']\);/g)){
     await client.query(ddl.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   }
   const db={query:client.query.bind(client),connect:async()=>({...db,release(){}})};
   Object.assign(process.env,{PORT:'0',APP_BASE_URL:'https://example.invalid',RESEND_API_KEY:'fake',EMAIL_FROM:'test@example.invalid',GOOGLE_PAGESPEED_API_KEY:''});
   require('../lib/seo-crawler').crawlWebsite=async website=>({website,score:87});
+  const Stripe=require('stripe');
+  const signingSecret=require('node:crypto').randomUUID();
+  const sdk=new Stripe('sk_test_fixture');
+  const subscription={customer:'cus_fixture',id:'sub_fixture',livemode:false,status:'active',created:100,
+    metadata:{productKey:m.productKey,customerEmail:'a@example.invalid'},latest_invoice:{status:'paid'},
+    items:{data:[{current_period_end:Math.floor(Date.now()/1000)+86400,quantity:1,
+      price:{currency:'usd',unit_amount:45600,recurring:{interval:'month',interval_count:1}}}]}};
+  sdk.subscriptions.retrieve=async id=>{assert.equal(id,subscription.id);return subscription;};
+  sdk.customers.create=async()=>({id:subscription.customer});
+  sdk.checkout.sessions.create=async data=>{
+    assert.equal(data.customer,subscription.customer);
+    assert.equal(data.subscription_data.metadata.customerEmail,subscription.metadata.customerEmail);
+    return {id:'cs_fixture',url:'https://example.invalid/checkout'};
+  };
+  require.cache[require.resolve('stripe')].exports=class {constructor(){return sdk;}};
+  Object.assign(process.env,{STRIPE_MODE:'test',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:signingSecret});
   const {app,useTestDatabase}=require('../server');
   useTestDatabase(db);
   const server=app.listen(0,'127.0.0.1');
@@ -75,4 +91,31 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
   assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,1);
+  const upgrade=await call('upgrade',again,{confirmMonthlyUsd:456});
+  assert.equal(upgrade.url,'https://example.invalid/checkout');
+  assert.equal((await call('account',again)).access,'inactive');
+  async function webhook(id,type,secret=signingSecret){
+    const payload=JSON.stringify({id,type,livemode:false,data:{object:{id:subscription.id,customer:subscription.customer,subscription:subscription.id}}});
+    const signature=sdk.webhooks.generateTestHeaderString({payload,secret});
+    const resp=await fetch(origin+'/api/stripe/webhook',{method:'POST',headers:{'Content-Type':'application/json','stripe-signature':signature},body:payload});
+    assert.equal(resp.status,secret===signingSecret?200:400);
+    if(resp.ok)return resp.json();
+  }
+  await webhook('evt_bad','invoice.paid','wrong-secret');
+  await webhook('evt_paid','invoice.paid');
+  assert.equal((await webhook('evt_paid','invoice.paid')).duplicate,true);
+  assert.equal((await call('account',again)).access,'active');
+  await call(path+'/reports',again);
+  await call('upgrade',again,{confirmMonthlyUsd:456},409);
+  subscription.status='past_due';
+  await webhook('evt_fail','invoice.payment_failed');
+  await call(path+'/reports',again,undefined,403);
+  subscription.status='active';
+  await webhook('evt_recovered','invoice.paid');
+  await call(path+'/reports',again);
+  subscription.status='canceled';
+  await webhook('evt_cancel','customer.subscription.deleted');
+  await call(path+'/reports',again,undefined,403);
+  assert.equal((await call('account',b)).access,'trial');
+  console.log('SEO portal QA passed: signed events, payment recovery, cancellation, report isolation and job completion');
 });
