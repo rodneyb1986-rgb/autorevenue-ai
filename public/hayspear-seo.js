@@ -55,7 +55,8 @@
       '<td>' + esc(product.sku || '—') + '</td>' +
       '<td class="hseo-field">' + esc(product.pageTitle || 'Missing') + '</td>' +
       '<td class="hseo-field">' + esc(product.metaDescription || 'Missing') + '</td>' +
-      '<td><button class="hseo-button primary" data-propose="' + esc(product.id) + '">Generate recommendation</button></td>' +
+      '<td><button class="hseo-button primary" data-mode="catalog" data-propose="' + esc(product.id) + '">Catalog draft</button> ' +
+      '<button class="hseo-button" data-propose="' + esc(product.id) + '">AI recommendation</button></td>' +
       '</tr>').join('');
     $('products').querySelectorAll('[data-propose]').forEach(button => {
       button.addEventListener('click', () => generateProposal(button.dataset.propose, button));
@@ -125,19 +126,23 @@
     if (publish) publish.addEventListener('click', publishProposal);
   }
   async function generateProposal(id, button) {
-    button.disabled = true;
+    const originalLabel = button.textContent;
+    const catalog = button.dataset.mode === 'catalog';
+    const controls = $('products').querySelectorAll('[data-propose]');
+    controls.forEach(control => { control.disabled = true; });
+    activeProposal = null;
     button.textContent = 'Generating…';
     $('proposal-area').textContent = 'Reviewing the product details and any exact-page Search Console evidence…';
     try {
       const result = await api('/api/hayspear/products/' + encodeURIComponent(id) + '/proposal', {
-        method: 'POST', body: '{}'
+        method: 'POST', body: JSON.stringify(catalog ? { mode: 'catalog' } : {})
       });
       renderProposal(result);
     } catch (error) {
       $('proposal-area').textContent = error.message;
     } finally {
-      button.disabled = false;
-      button.textContent = 'Generate recommendation';
+      controls.forEach(control => { control.disabled = false; });
+      button.textContent = originalLabel;
     }
   }
   async function publishProposal() {
@@ -168,5 +173,28 @@
   $('previous').addEventListener('click', () => loadProducts(Math.max(1, currentPage - 1)));
   $('next').addEventListener('click', () => loadProducts(currentPage + 1));
   if (!token) status('Sign in at /admin, then open this page again.', false);
-  else checkConnections();
+  else {
+    checkConnections();
+    loadSearchReview();
+  }
+  async function loadSearchReview() {
+    const target = $('search-review');
+    if (!target) return;
+    try {
+      const {status,report} = await api('/api/hayspear/search-review');
+      if (!report) {
+        target.textContent = status === 'failed' ? 'Search review failed. Check access to sc-domain:hayspear.com.' :
+          'No report yet. Daily checks require a connected Search Console account. Job status · ' + status;
+        return;
+      }
+      const line = row => '<p><a style="color:#8ddcf0;overflow-wrap:anywhere" href="https://hayspear.com' +
+        esc(row.path) + '/" target="_blank" rel="noopener noreferrer">' + esc(row.path.slice(1).replaceAll('-', ' ')) +
+        '</a><br>' + Number(row.clicks) + ' clicks · ' + Number(row.impressions) + ' impressions · ' +
+        (100 * row.ctr).toFixed(1) + '% CTR · position ' + Number(row.position).toFixed(1) + '</p>';
+      target.innerHTML = '<p>' + esc(report.startDate) + ' through ' + esc(report.endDate) + ' · Latest job ' + esc(status) +
+        '</p><h3>Metal buildings</h3>' + (report.building ? line(report.building) : '<p>No matching page in the returned search results.</p>') +
+        '<h3>Pages to review</h3><p>At least 500 impressions, under 2% click-through and an average position of 15 or better.</p>' +
+        (report.opportunities.map(line).join('') || '<p>No matching pages.</p>');
+    } catch { target.textContent = 'Search review unavailable. You can still use the catalog below.'; }
+  }
 })();

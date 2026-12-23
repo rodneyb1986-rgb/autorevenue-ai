@@ -31,7 +31,13 @@ async function verifyCheckoutReturn(){
 }
 $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=$('#login-form'),button=form.querySelector('button[type="submit"]'),password=$('#login-password').value,error=$('#login-error');if(!password){error.textContent='Enter your admin password.';return;}button.disabled=true;button.textContent='Signing in…';error.textContent='';let phase='contacting sign-in service';try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})}),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Sign-in failed. Please try again.');if(!j.token)throw Error('The server did not return a sign-in session.');token=j.token;sessionStorage.setItem(KEY,token);phase='loading workspace';state=await api('/api/state');state.settings=state.settings||{};$('#login-password').value='';showApp();try{render();await checkSystem();await verifyCheckoutReturn();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch(uiError){console.error('Dashboard initialization failed:',uiError);const status=$('#system-state');if(status)status.textContent='Signed in; dashboard needs a refresh. '+(uiError.message||'UI error');} }catch(err){token='';sessionStorage.removeItem(KEY);showLogin();$('#login-password').value=password;error.textContent=phase+': '+(err.message||'Sign-in failed. Please try again.');error.classList.remove('hidden');$('#login-password').focus();}finally{button.disabled=false;button.textContent='Sign in';}});
 window.__arLoginBound=true;
-async function save(){await api('/api/state',{method:'PUT',body:JSON.stringify(state)});render()}
+function editableWorkspace(source) {
+ const payload = {...source};
+ // Mirrors fields explicitly preserved by PUT /api/state.
+ for (const key of ['automationRuns', 'agentTasks', 'aiUsage', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'googleOAuth']) delete payload[key];
+ return payload;
+}
+async function save(){await api('/api/state',{method:'PUT',body:JSON.stringify(editableWorkspace(state))});render()}
 async function checkSystem(){try{const h=await fetch('/api/health').then(r=>r.json());aiPricingConfigured=Boolean(h.aiCostRatesConfigured);$('#system-state').textContent=h.aiConfigured?'AI configured':'AI setup required';$('#system-state').className='status '+(h.aiConfigured?'ok':'warn');const items=[['Admin password',h.authConfigured],['OpenAI connection',h.aiConfigured],['PostgreSQL storage',h.storageReady&&h.persistentStorage],['Stripe '+(h.stripeMode==='live'?'live':'test')+' key',h.stripeConfigured],['Stripe webhook',h.stripeWebhookConfigured],['Automatic delivery email',h.emailDeliveryConfigured]];$('#config-status').innerHTML=items.map(x=>'<div class="config"><strong>'+esc(x[0])+'</strong><small class="'+(x[1]?'ok':'warn')+'">'+(x[1]?'Configured':'Needs setup')+'</small></div>').join('')}catch{$('#system-state').textContent='Server check failed'}}
 $('#test-ai').addEventListener('click',async()=>{
  const button=$('#test-ai'),status=$('#ai-test-result');
@@ -88,10 +94,10 @@ async function loadSeoIntegrations(){
   const data=await api('/api/seo/integrations/status');
   const g=data.searchConsole||{};
   seoSearchConsoleConfigured=Boolean(g.configured);
-  $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
-  $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
+  $('#seo-gsc-connection').textContent=g.oauthConnected?'Google authorization saved · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
+  $('#seo-google-connect').textContent=g.oauthConnected?'Reconnect Google Search Console':'Connect Google Search Console';
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
-  $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
+  $('#seo-google-connect-status').textContent=g.oauthConnected?'Authorization saved. Reconnect if the refresh fails.':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
   if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
  }catch(error){$('#seo-gsc-connection').textContent=error.message}
 }
@@ -405,14 +411,21 @@ function renderAgentSnapshot(snapshot,lastRun){
  $('#agent-state').textContent=tasks.length?'ATTENTION REQUIRED':'REVIEW COMPLETE';
  $('#agent-state').className='agent-state '+(tasks.length?'attention':'ready');
  $('#agent-last-run').textContent=lastRun?.created?'Last review · '+new Date(lastRun.created).toLocaleString():'Status refreshed · '+new Date(snapshot?.generatedAt||Date.now()).toLocaleString();
- $('#agent-schedule-status').textContent=snapshot?.scheduledExecution?'Daily review enabled · checks every 15 minutes while service is awake':'Automatic daily review not enabled';
+ const scheduleMode=snapshot?.schedulerMode; $('#agent-schedule-status').textContent=scheduleMode==='postgres_durable_queue'?'Daily workspace review · PostgreSQL job queue':scheduleMode==='in_process_fallback'?'Scheduler fallback only · durable production queue unavailable':'Scheduler status could not be verified';
  $('#agent-priority-title').textContent=top?top.title:'No urgent internal tasks found';
  $('#agent-priority-detail').textContent=top?top.detail:'The current review found no delivery issues or pending approvals. Review opportunities to choose a growth experiment.';
  $('#agent-work-queue').innerHTML=byUrgency.length?byUrgency.slice(0,12).map((task,i)=>'<article class="agent-task"><span class="agent-task-rank">'+(i+1)+'</span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.detail)+'</p><small>'+esc(String(task.type||'review').replaceAll('_',' '))+' · '+esc(task.priorityBand||'Unscored')+' priority ('+(Number(task.priorityScore)||0)+'/100) · Impact: '+esc(task.impact||'To assess')+' · Effort: '+esc(task.effort||'To assess')+' · Risk: '+esc(task.risk||'Review required')+'</small></div></article>').join(''):'<div class="empty">No action items found in this review. Check Opportunity Finder for the next growth experiment.</div>';
 }
 async function refreshAgentStatus(){
  const result=await api('/api/automation/status');
+ let worker=null;
+ try{worker=await api('/api/automation/worker-status')}catch(error){console.warn('Durable worker status unavailable:',error.message)}
  renderAgentSnapshot(result,result.lastRun);
+ if(worker?.workerReady){
+  const counts=worker.counts||{};
+  const status=$('#agent-worker-status');
+  if(status)status.textContent=(worker.evidenceWorker?'Internal evidence checks every '+worker.pollIntervalSeconds+'s · ':'Persistent worker · ')+Number(counts.queued||0)+' queued · '+Number(counts.running||0)+' running · '+Number(counts.completed||0)+' completed · '+Number(counts.failed||0)+' failed';
+ }
  await refreshPersistentAgentTasks();
  return result;
 }
@@ -606,7 +619,7 @@ $('#run-optimization').addEventListener('click',async()=>{
  finally{button.disabled=false;button.textContent='Analyze revenue and recommend next steps'}
 });
 
-$('#add-campaign').onclick=async()=>{const name=$('#campaign-name').value.trim();if(!name)return alert('Enter a campaign name.');state.campaigns.unshift({id:Date.now(),name,channel:$('#campaign-channel').value,goal:$('#campaign-goal').value,duration:$('#campaign-duration').value,plan:$('#campaign-plan').value,status:'Planned',created:new Date().toISOString()});addActivity('Created campaign plan: '+name);await save();$('#campaign-name').value='';$('#campaign-goal').value='';$('#campaign-plan').value=''};
+$('#add-campaign').onclick=async()=>{const button=$('#add-campaign');if(button.disabled)return;const name=$('#campaign-name').value.trim();if(!name)return alert('Enter a campaign name.');state.campaigns.unshift({id:Date.now(),name,channel:$('#campaign-channel').value,goal:$('#campaign-goal').value,duration:$('#campaign-duration').value,plan:$('#campaign-plan').value,status:'Planned',created:new Date().toISOString()});button.disabled=true;button.textContent='Saving…';try{addActivity('Created campaign plan: '+name);await save();}catch(error){await loadState().catch(()=>{});alert('Save could not be confirmed. Check the campaign list before retrying. '+error.message);return;}finally{button.disabled=false;button.textContent='Create campaign plan';}$('#campaign-name').value='';$('#campaign-goal').value='';$('#campaign-plan').value=''};
 $('#add-entry').onclick=async()=>{const amount=Number($('#entry-amount').value);if(!Number.isFinite(amount)||amount<=0)return alert('Enter an amount greater than zero.');state.revenue.push({id:Date.now(),type:$('#entry-type').value,amount,source:$('#entry-source').value||'Unspecified',date:$('#entry-date').value||new Date().toISOString().slice(0,10)});addActivity('Recorded '+$('#entry-type').value.toLowerCase()+' of '+money(amount));await save();$('#entry-amount').value='';$('#entry-source').value=''};
 $('#save-settings').onclick=async()=>{state.settings={...state.settings,niche:$('#setting-niche').value,monthlyGoal:Number($('#setting-goal').value)||0,autonomy:$('#setting-autonomy').value,strategies:[...$$('.strategy:checked')].map(x=>x.value)};addActivity('Updated workspace settings');await save();alert('Settings saved.')};
 async function start(){if(!token){showLogin();return}try{showApp();await loadState();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch{showLogin()}}start();
