@@ -1418,6 +1418,21 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     }
     const site=new URL(owned.rows[0].website);
     if(!['http:','https:'].includes(site.protocol)) return res.status(400).json({error:'The project website must use HTTP or HTTPS.'});
+    const {baselineAction,baseline}=require('./lib/seo-baseline');
+    if(baselineAction(action.title)){
+      const original=await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
+      const source=original.rows[0]?.payload?.integrations?.searchConsole;
+      const google=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
+      const value=google.rows[0]?.refresh_token_encrypted;
+      if(!value||!source?.available||!source.siteUrl||!source.startDate||!source.endDate)
+        return res.status(409).json({error:'Connect Search Console and create a plan from an audit with verified data.'});
+      const refreshToken=decryptRefreshToken(typeof value==='string'?JSON.parse(value):value,process.env.APP_SESSION_SECRET);
+      const accessToken=await refreshAccessToken({refreshToken,clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET});
+      const report={...await baseline({source,site,accessToken,report:searchConsoleReport}),
+        actionId:action.actionId,growthPlanId:found.rows[0].id,mode:'read_only',published:false,websiteWritesPerformed:false};
+      const saved=await pool.query("INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,'seo_validation',$3) RETURNING id,created_at",[tenant.id,req.params.id,report]);
+      return res.status(201).json({ok:true,report:{...report,id:saved.rows[0].id,createdAt:saved.rows[0].created_at}});
+    }
     // Use URLs explicitly approved in the Growth Plan action as a fallback when an AI draft item omitted its target URL.
     const plannedTargets=(action.implementationPlan.steps||[]).map(step=>String(step.targetUrl||'').trim());
     const approvedActionTargets=Array.isArray(action.affectedUrls)?action.affectedUrls.map(url=>String(url||'').trim()):[];
@@ -1428,10 +1443,12 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
       try { url=new URL(raw); } catch { continue; }
       if(['http:','https:'].includes(url.protocol)&&url.origin===site.origin&&!url.username&&!url.password) {
         url.hash='';
-        safeTargets.push(url.toString());
+        if(!safeTargets.includes(url.href))safeTargets.push(url.href);
       }
     }
-    if(safeTargets.length<2) return res.status(409).json({error:'This approved Growth Plan action contains fewer than two valid same-site page URLs. Edit the action to include at least two audited page URLs, then prepare and approve a new implementation plan.'});
+    if(!safeTargets.length)return res.status(409).json({error:'No approved same-site page is available to validate.'});
+    if(safeTargets.length===1 && /duplicate|compare|comparison|pair|distinguish/i.test(action.title))
+      return res.status(409).json({error:'A comparison needs two distinct approved pages.'});
     const crawl=await crawlWebsite(owned.rows[0].website);
     const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
     const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
@@ -1460,7 +1477,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
       id:crypto.randomUUID(),reportType:'seo_validation',projectId:req.params.id,growthPlanId:found.rows[0].id,actionId:action.actionId,
       createdAt:new Date().toISOString(),website:site.origin,mode:'read_only',notApplied:true,published:false,websiteWritesPerformed:false,
       status:uniquenessPass?'passed':'needs_review',
-      summary:uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
+      summary:uniquenessPass&&safeTargets.length===1?'The approved page has a title and description. No comparison was performed.':uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
       checks:{targetCount:safeTargets.length,pagesFound:pages.length,missingPages:missing,distinctTitles:duplicateTitles.length===0,distinctDescriptions:duplicateDescriptions.length===0,nonemptyTitles:pageResults.every(page=>page.titlePresent),nonemptyDescriptions:pageResults.every(page=>page.descriptionPresent),searchConsole:'not_checked',accuracy:'manual_owner_review_required'},
       pages:pageResults,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
       dataGaps:['Google Search Console query/page performance was not included in this validation run.','Metadata accuracy and alignment with actual page content require owner review.']
