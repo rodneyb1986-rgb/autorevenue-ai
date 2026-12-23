@@ -548,7 +548,7 @@ $('#run-seo-agent').addEventListener('click',async()=>{
   planStatus.textContent=r.createdTasks+' new approval-required tasks added to Agent Tasks. No website changes, publishing, outreach or spending occurred.';
   await loadSeoReportHistory();
  }catch(error){
-  const message=error.message||'SEO Agent run failed.';
+  const message=error.message||'SEO Super Agent run failed.';
   planStatus.textContent='Agent stopped: '+message+'. If the audit completed, its findings remain saved for a later planning attempt.';
  }finally{button.disabled=false}
 });

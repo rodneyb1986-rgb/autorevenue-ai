@@ -13,7 +13,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await client.query('SET search_path TO pg_temp, pg_catalog');
   await client.query(m.schema.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   // Use the same DDL as startup in a session with no access via search_path to app tables.
-  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits) .*?)["']\);/g)){
+  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits|seo_monitoring|jobs) .*?)["']\);/g)){
     await client.query(ddl.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   }
   const db={query:client.query.bind(client),connect:async()=>({...db,release(){}})};
@@ -35,7 +35,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   };
   require.cache[require.resolve('stripe')].exports=class {constructor(){return sdk;}};
   Object.assign(process.env,{STRIPE_MODE:'test',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:signingSecret});
-  const {app,useTestDatabase}=require('../server');
+  const {app,processDurableJobQueue,useTestDatabase}=require('../server');
   useTestDatabase(db);
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
@@ -81,6 +81,13 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   }
   assert.equal(job.status,'completed',job.error||job.status);
   assert.equal((await call(path+'/reports',a)).reports[0].payload.score,87);
+  await client.query(`INSERT INTO autorevenue_ai_seo_monitoring(project_id,customer_id,enabled,next_run_at)
+    SELECT id,customer_id,true,now() FROM autorevenue_ai_seo_projects WHERE id=$1`,[project.id]);
+  await client.query("INSERT INTO autorevenue_ai_jobs(job_type,status) VALUES ('seo.monitoring','queued')");
+  assert.equal((await processDurableJobQueue()).processed,1);
+  const completed=(await client.query("SELECT result FROM autorevenue_ai_jobs WHERE status='completed'")).rows[0];
+  assert.equal(completed.result.processed,1);
+  assert.equal((await call(path+'/reports',a)).reports[0].report_type,'scheduled_technical_audit');
   await call(path+'/reports',b,undefined,404);
   await call('seo/audit-jobs/'+jobId,b,undefined,404);
   await call(path+'/audit-jobs',b,{},404);
@@ -90,7 +97,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal((await call('account',again)).access,'inactive');
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
-  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,1);
+  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,2);
   const upgrade=await call('upgrade',again,{confirmMonthlyUsd:456});
   assert.equal(upgrade.url,'https://example.invalid/checkout');
   assert.equal((await call('account',again)).access,'inactive');

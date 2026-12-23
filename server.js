@@ -269,6 +269,7 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_sessions (token_hash text PRIMARY KEY,email text NOT NULL,expires_at timestamptz NOT NULL,created_at timestamptz DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_customers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, master_enabled boolean NOT NULL DEFAULT true, seo_level integer NOT NULL DEFAULT 2 CHECK (seo_level BETWEEN 0 AND 4), autonomy_mode text NOT NULL DEFAULT 'approval' CHECK (autonomy_mode = 'approval'), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth_states (state_hash text PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now(), scope text NOT NULL DEFAULT 'webmasters.readonly')");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals (id uuid PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, product_id bigint NOT NULL, product_name text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL CHECK (status IN ('proposed','published','rolled_back')), rollback_token text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
@@ -3016,7 +3017,7 @@ app.post('/api/seo/agent/create-data-tasks',requireAuth,requireSeoFunctionLevel(
     existing.add(fingerprint);created++;
   }
   next.agentTasks=next.agentTasks.slice(0,500);
-  next.activity.unshift({message:'SEO Agent converted latest Search Console and PageSpeed evidence into '+created+' approval-required tasks.',at:now});
+  next.activity.unshift({message:'SEO Super Agent converted latest Search Console and PageSpeed evidence into '+created+' approval-required tasks.',at:now});
   await saveState(next);res.json({ok:true,created,candidates:candidates.length,total:next.agentTasks.length});
 });
 
@@ -3924,6 +3925,6 @@ async function ensureSeoServiceProducts() {
     console.log('SEO Super Agent catalogue synchronized.');
   } else console.log('SEO Super Agent service catalogue already current.');
 }
-if(require.main!==module) module.exports={app,useTestDatabase(db){pool=db;storageReady=true;}};
+if(require.main!==module) module.exports={app,processDurableJobQueue,useTestDatabase(db){pool=db;storageReady=true;}};
 else initStorage().then(async () => { await ensureSeoServiceProducts(); const seedResult = await seedApprovedLamarProspects(state, saveState); if (seedResult.added) console.log('Approved Lamar prospect drafts seeded: ' + seedResult.added); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });
