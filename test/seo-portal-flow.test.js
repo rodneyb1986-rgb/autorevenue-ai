@@ -92,6 +92,14 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await call('seo/audit-jobs/'+jobId,b,undefined,404);
   await call(path+'/audit-jobs',b,{},404);
   assert.equal((await call('seo/projects',b)).projects.length,0);
+  const interrupted=await client.query(
+    "INSERT INTO pg_temp.autorevenue_ai_seo_audit_jobs(id,customer_id,project_id,status,updated_at) SELECT gen_random_uuid(),customer_id,project_id,'running',now()-interval '6 minutes' FROM pg_temp.autorevenue_ai_seo_audit_jobs WHERE id=$1 RETURNING id",[jobId]);
+  const staleId=interrupted.rows[0].id;
+  const stale=(await call('seo/audit-jobs/'+staleId,a)).job;
+  assert.equal(stale.status,'failed');
+  assert.match(stale.error,/Check saved reports/);
+  await call('seo/audit-jobs/'+staleId,b,undefined,404);
+  assert.equal((await client.query('SELECT status FROM pg_temp.autorevenue_ai_seo_audit_jobs WHERE id=$1',[staleId])).rows[0].status,'running');
   await client.query("UPDATE pg_temp.seo_memberships SET trial_end=now() WHERE email='a@example.invalid'");
   const again=await login('a@example.invalid');
   assert.equal((await call('account',again)).access,'inactive');

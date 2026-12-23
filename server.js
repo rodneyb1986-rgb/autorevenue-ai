@@ -1113,13 +1113,22 @@ app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, requireSe
     res.status(202).json({ok:true,jobId:id,status:'queued'});
   }catch(error){console.error('Customer SEO audit job creation failed:',error.message);res.status(503).json({error:'Could not start the SEO audit. Please retry.'});}
 });
+// Manual audits time out after three minutes. Allow two more for startup and persistence.
+// Derive the display state only, so an interrupted worker cannot erase a late report.
+function visibleAuditJob(job) {
+  if (['queued','running'].includes(job.status) && Date.now()-new Date(job.updated_at).getTime()>300000) {
+    return {...job,status:'failed',error_message:'Audit status timed out. Check saved reports before starting another audit.'};
+  }
+  return job;
+}
+
 app.get('/api/customer/seo/audit-jobs/:jobId', customerSession, async (req,res) => {
   try{
     if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const result=await pool.query('SELECT id,status,result,error_message,created_at,updated_at FROM autorevenue_ai_seo_audit_jobs WHERE id=$1 AND customer_id=$2',[req.params.jobId,tenant.id]);
     if(!result.rowCount)return res.status(404).json({error:'SEO audit job not found.'});
-    const job=result.rows[0];
+    const job=visibleAuditJob(result.rows[0]);
     res.json({ok:true,job:{id:job.id,status:job.status,result:job.result||null,error:job.error_message||null,createdAt:job.created_at,updatedAt:job.updated_at}});
   }catch(error){console.error('Customer SEO audit job status failed:',error.message);res.status(503).json({error:'Could not retrieve audit status.'});}
 });
@@ -1490,7 +1499,7 @@ app.get('/api/customer/work', customerSession, async (req,res) => {
       pool.query('SELECT id,product_name,status,created_at,updated_at FROM autorevenue_ai_hayspear_seo_proposals WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 25',[tenant.id])
     ]);
     const items=[
-      ...jobs.rows.map(x=>({id:x.id,type:'seo_audit',title:'SEO audit',project:x.project_name,status:x.status,detail:x.error_message||null,createdAt:x.created_at,updatedAt:x.updated_at})),
+      ...jobs.rows.map(visibleAuditJob).map(x=>({id:x.id,type:'seo_audit',title:'SEO audit',project:x.project_name,status:x.status,detail:x.error_message||null,createdAt:x.created_at,updatedAt:x.updated_at})),
       ...reports.rows.map(x=>({id:x.id,type:'seo_report',title:String(x.report_type||'SEO report').replace(/_/g,' '),project:x.project_name,status:'completed',detail:null,createdAt:x.created_at,updatedAt:x.created_at})),
       ...proposals.rows.map(x=>({id:x.id,type:'seo_proposal',title:'SEO improvement proposal',project:x.product_name,status:x.status,detail:null,createdAt:x.created_at,updatedAt:x.updated_at}))
     ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,50);
