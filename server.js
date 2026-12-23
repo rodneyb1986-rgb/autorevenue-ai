@@ -475,7 +475,7 @@ app.get('/api/customer/account', customerSession, (req,res) => {
 app.get('/api/customer/seo/dashboard', customerSession, (req,res) => {
   if (!isProductionPilotEmail(req.customerEmail)) return res.status(403).json({error:'SEO access is not enabled for this account.'});
   const host = 'hayspear.com';
-  const matchesHost = value => { try { return new URL(value).hostname.replace(/^www\\./,'') === host; } catch { return String(value || '').toLowerCase().includes(host); } };
+  const matchesHost = value => { try { return new URL(value).hostname.replace(/^www\\./,'') === host; } catch { return String(value || '').trim().toLowerCase() === 'sc-domain:' + host; } };
   res.json({ok:true,site:'https://hayspear.com',
     audits:(state.seoAudits || []).filter(x => matchesHost(x.target)).slice(0,10),
     searchConsole:(state.seoSearchConsoleReports || []).filter(x => matchesHost(x.siteUrl)).slice(0,5),
@@ -1127,7 +1127,7 @@ app.get('/api/seo/google/callback',async(req,res)=>{
     const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
     const next=structuredClone(state);next.googleOAuth={refreshTokenEncrypted:encrypted,connectedAt:new Date().toISOString(),scope:'webmasters.readonly'};
     await saveState(next);
-    res.redirect('/?google_oauth=connected#seo');
+    res.redirect('/admin?google_oauth=connected#seo');
   }catch(error){console.error('Google Search Console OAuth callback failed:',error.message);res.status(400).send('Google connection failed: '+String(error.message||'OAuth error').slice(0,250)+'. Return to AutoRevenue AI and try again.');}
 });
 app.post('/api/seo/search-console',requireAuth,limited('seo-search-console',3,60*60*1000),async(req,res)=>{
@@ -1605,7 +1605,7 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
  if(previous&&Date.now()-Date.parse(previous.completedAt||previous.startedAt||0)<intervalDays*86400000)return {skipped:true,reason:'review_interval_not_due'};
  scheduledSeoReviewRunning=true;
  const runId=crypto.randomUUID(),startedAt=new Date().toISOString(),target='https://autorevenueai.com/';
- let audit=null,gsc=null,speed=null,completion=null;const dataGaps=[];
+ let audit=null,gsc=null,speed=null,completion=null,gscSource='unavailable';const dataGaps=[];
  try{
   audit=await crawlWebsite(target);
   const siteUrl=String(process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'sc-domain:autorevenueai.com').trim();
@@ -1620,9 +1620,11 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
    }
    gsc=await searchConsoleReport({accessToken,serviceAccountJson:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,siteUrl,startDate,endDate});
    gsc.keywordOpportunities=buildKeywordOpportunities(gsc);
+   gscSource='fresh';
   }catch(error){
    dataGaps.push('Google Search Console refresh failed: '+String(error.message||'unknown error').slice(0,220));
    gsc=(state.seoSearchConsoleReports||[]).find(item=>{try{const p=String(item.siteUrl||'');return (p.startsWith('sc-domain:')?p.slice(10):new URL(p).hostname).toLowerCase().replace(/^www\./,'')==='autorevenueai.com'}catch{return false}})||null;
+   if(gsc)gscSource='saved';
   }
   try{speed=await pageSpeedReport({url:target,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})}catch(error){dataGaps.push('PageSpeed refresh unavailable: '+String(error.message||'unknown error').slice(0,180))}
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw new Error('OpenAI is not configured for scheduled SEO planning.');
@@ -1660,13 +1662,13 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
   next.agentTasks=next.agentTasks.slice(0,500);
   const report={id:runId,kind:'scheduled_seo_review',status:'completed',target,trigger,startedAt,completedAt:new Date().toISOString(),
    executiveSummary:String(plan.executiveSummary||'').slice(0,1200),dataGaps:[...dataGaps,...(Array.isArray(plan.dataGaps)?plan.dataGaps.slice(0,10).map(x=>String(x).slice(0,300)):[])],
-   actions,createdTasks,evidenceScope:{pagesSampled:audit.pagesCrawled,crawlDate:audit.startedAt,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)},
+   actions,createdTasks,evidenceScope:{pagesSampled:audit.pagesCrawled,crawlDate:audit.startedAt,gscSource,searchConsoleRange:gsc?{startDate:gsc.startDate,endDate:gsc.endDate}:null,pageSpeedAvailable:Boolean(speed)},
    executionMode:'approval_required',websiteChangesPublished:0};
   next.seoStrategyReports=[report,...(next.seoStrategyReports||[])].slice(0,20);
   next.seoAutoReviewRuns=[report,...(next.seoAutoReviewRuns||[])].slice(0,20);
   next.activity=[{message:'Scheduled SEO review completed for autorevenueai.com: '+audit.pagesCrawled+' pages crawled, '+actions.length+' actions prepared, '+createdTasks+' new approval tasks; no site changes published.',at:report.completedAt},...(next.activity||[])].slice(0,40);
   await saveState(next);await recordAIUsage(completion,'Scheduled weekly SEO review');
-  console.log('Scheduled AutoRevenue AI SEO review completed:',JSON.stringify({runId,pages:audit.pagesCrawled,actions:actions.length,createdTasks,gscAvailable:Boolean(gsc)}));
+  console.log('Scheduled AutoRevenue AI SEO review completed:',JSON.stringify({runId,pages:audit.pagesCrawled,actions:actions.length,createdTasks,gscSource,gscAvailable:Boolean(gsc)}));
   return {ok:true,run:report};
  }catch(error){
   const failed={id:runId,kind:'scheduled_seo_review',status:'failed',target,trigger,startedAt,completedAt:new Date().toISOString(),error:String(error.message||'Scheduled SEO review failed').slice(0,400),websiteChangesPublished:0};
@@ -1751,7 +1753,10 @@ async function processDurableScheduledJobs() {
         }
         if (result?.ok === false || result?.error) throw new Error(String(result.error || 'Scheduled job reported an unsuccessful result.'));
         const completed = await queue.complete(job.id, result || { ok: true });
-        if (completed) processed++;
+        if (completed) {
+          processed++;
+          if (job.job_type === 'hayspear.search') console.log('Hayspear search completed', result.startDate, result.endDate);
+        }
         else console.warn('Scheduled job lease expired before completion:', job.id);
       } catch (error) {
         await queue.fail(job, error);
@@ -1769,7 +1774,7 @@ async function enqueueDurableScheduledJobs() {
   const dayBucket = Math.floor(Date.now() / 86400000);
   await Promise.all([
     ...((state.googleOAuth?.refreshTokenEncrypted || process.env.GOOGLE_SERVICE_ACCOUNT_JSON) ?
-      [queue.enqueue('hayspear.search', {}, 'hayspear-search:' + dayBucket)] : []),
+      [queue.enqueue('hayspear.search', {}, 'hayspear-search:v2:' + dayBucket + ':' + (state.googleOAuth?.connectedAt || 'service'))] : []),
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
     queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)

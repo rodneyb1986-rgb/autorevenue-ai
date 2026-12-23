@@ -88,10 +88,10 @@ async function loadSeoIntegrations(){
   const data=await api('/api/seo/integrations/status');
   const g=data.searchConsole||{};
   seoSearchConsoleConfigured=Boolean(g.configured);
-  $('#seo-gsc-connection').textContent=g.oauthConnected?'Connected with Google account · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
-  $('#seo-google-connect').classList.toggle('hidden',Boolean(g.oauthConnected));
+  $('#seo-gsc-connection').textContent=g.oauthConnected?'Google authorization saved · Read-only Search Console access · '+(g.siteUrl||'Choose a property below'):g.configured?'Google Search Console authentication configured · '+(g.siteUrl||'Choose a property below'):'Not connected · Configure Google OAuth client credentials in the test Render service, then connect your Google account.';
+  $('#seo-google-connect').textContent=g.oauthConnected?'Reconnect Google Search Console':'Connect Google Search Console';
   $('#seo-google-connect').disabled=!g.oauthClientConfigured;
-  $('#seo-google-connect-status').textContent=g.oauthConnected?'Google account connected':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
+  $('#seo-google-connect-status').textContent=g.oauthConnected?'Authorization saved. Reconnect if the refresh fails.':g.oauthClientConfigured?'Ready to authorize Google':'OAuth client ID and secret still need setup in Render.';
   if(g.siteUrl&&!$('#seo-gsc-property').value)$('#seo-gsc-property').value=g.siteUrl;
  }catch(error){$('#seo-gsc-connection').textContent=error.message}
 }
