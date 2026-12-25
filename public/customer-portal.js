@@ -1,22 +1,131 @@
 (()=>{const $=id=>document.getElementById(id);const tokenKey='ar_customer_session';const hayspearRollbackTokens=new Map();const params=new URLSearchParams(location.search);let token=sessionStorage.getItem(tokenKey)||'';
-let portalPlan=null;
-let portalMetrics={projects:0,reports:0,findings:0,actions:0,approved:0,hasAudit:false,hasGrowthPlan:false,activity:[]};
-function updatePortalOverview(){
- const set=(id,value)=>{const el=$(id);if(el)el.textContent=String(value)};
- set('portal-sites-count',portalMetrics.projects);
- set('portal-reports-count',portalMetrics.reports);
- set('portal-findings-count',portalMetrics.findings);
- set('portal-actions-count',portalMetrics.actions);
- const plan=portalPlan||{};
- set('portal-plan-name',(plan.name||'Your SEO service')+(plan.pilot?' · Internal pilot — no charge':''));
- const limits=plan.limits||{};
- const projectLimit=Number(limits.maxProjects)||0;
- const auditLimit=Number(limits.auditsPerMonth)||0;
- set('portal-plan-limits',[projectLimit?projectLimit+' website project'+(projectLimit===1?'':'s'):'Project access',auditLimit?auditLimit+' audits per month':'Audit allowance',limits.monitoring?'Monitoring included':'Monitoring not included'].join(' · '));
- const used=projectLimit?Math.min(100,Math.round(portalMetrics.projects/projectLimit*100)):0;
- const bar=$('portal-plan-progress');if(bar)bar.style.width=used+'%';
- set('portal-plan-progress-label',projectLimit?portalMetrics.projects+' of '+projectLimit+' website projects used':'Your plan usage is shown here.');
- const benefits=$('portal-plan-benefits');
+let portalPlan = null;
+let portalProjects = [];
+const portalReports = new Map();
+const reportNumber = new Intl.NumberFormat();
+const reportDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+function displayReportDate(date) {
+  return reportDate.format(new Date(date + 'T00:00:00Z'));
+}
+
+function renderSearchChart(search) {
+  const target = $('portal-search-chart');
+  const days = search?.dailyRows || [];
+  if (!days.length) {
+    target.innerHTML = '<p class="muted">' + (search
+      ? 'Daily click data will appear after a new audit with Search Console connected.'
+      : 'Connect Search Console and run a technical audit to see your organic search performance.') + '</p>';
+    return;
+  }
+  target.innerHTML = '<canvas width="680" height="245" aria-hidden="true"></canvas>' +
+    '<details><summary>View daily click counts</summary><table><thead><tr><th scope="col">Date</th><th scope="col">Clicks</th></tr></thead>' +
+    '<tbody>' + days.map(day => '<tr><td>' + escapeHtml(day.date) + '</td><td>' + reportNumber.format(day.clicks) + '</td></tr>').join('') +
+    '</tbody></table></details>';
+  const context = target.querySelector('canvas').getContext('2d');
+  if (!context) return;
+  const left = 53, right = 657, top = 15, bottom = 210;
+  const maxClicks = Math.max(4, Math.ceil(Math.max(...days.map(day => day.clicks)) / 4) * 4);
+  const first = Date.parse(days[0].date), last = Date.parse(days.at(-1).date);
+  const dateRange = last - first;
+  const points = days.map(day => [
+    dateRange ? left + (Date.parse(day.date) - first) / dateRange * (right - left) : (left + right) / 2,
+    bottom - day.clicks / maxClicks * (bottom - top)
+  ]);
+  context.font = '14px system-ui';
+  context.strokeStyle = '#dce5f3';
+  context.fillStyle = '#465875';
+  context.textAlign = 'right';
+  for (let line = 0; line <= 4; line++) {
+    const y = bottom - line * (bottom - top) / 4;
+    context.beginPath();
+    context.moveTo(left, y);
+    context.lineTo(right, y);
+    context.stroke();
+    context.fillText(reportNumber.format(line * maxClicks / 4), left - 7, y + 5);
+  }
+  context.textAlign = 'left';
+  context.fillText(displayReportDate(days[0].date), left, bottom + 23);
+  if (dateRange) {
+    context.textAlign = 'right';
+    context.fillText(displayReportDate(days.at(-1).date), right, bottom + 23);
+  }
+  context.beginPath();
+  context.moveTo(...points[0]);
+  for (const point of points.slice(1)) context.lineTo(...point);
+  context.fillStyle = '#cfe1ff';
+  context.lineTo(points.at(-1)[0], bottom);
+  context.lineTo(points[0][0], bottom);
+  context.closePath();
+  context.fill();
+  context.beginPath();
+  context.moveTo(...points[0]);
+  for (const point of points.slice(1)) context.lineTo(...point);
+  context.strokeStyle = '#1460e6';
+  context.lineWidth = 3;
+  context.stroke();
+  context.fillStyle = '#1460e6';
+  for (const point of [points[0], points.at(-1)]) {
+    context.beginPath();
+    context.arc(...point, 3.5, 0, Math.PI * 2);
+    context.fill();
+  }
+}
+
+function updatePortalOverview() {
+  const selected = $('portal-project').value;
+  const reports = portalReports.get(selected);
+  const latestAudit = reports?.find(report => report.report_type === 'technical_audit');
+  const audit = latestAudit?.payload?.audit || latestAudit?.payload;
+  const search = reports?.filter(report => report.report_type === 'technical_audit')
+    .map(report => (report.payload?.audit || report.payload)?.integrations?.searchConsole)
+    .find(item => item?.available);
+  const latestPlan = reports?.find(report => report.report_type === 'growth_plan');
+  const actions = (latestPlan?.payload?.actions || []).filter(action =>
+    !action.status || ['recommended','implementation_plan_ready'].includes(action.status));
+  const action = actions[0];
+  $('portal-clicks').textContent = Number.isFinite(search?.clicks) ? reportNumber.format(search.clicks) : '—';
+  $('portal-impressions').textContent = Number.isFinite(search?.impressions) ? reportNumber.format(search.impressions) : '—';
+  $('portal-crawled').textContent = Number.isFinite(audit?.pagesCrawled) ? reportNumber.format(audit.pagesCrawled) : '—';
+  $('portal-findings-count').textContent = Array.isArray(audit?.issues) ? reportNumber.format(audit.issues.length) : '—';
+  $('portal-search-period').textContent = search?.startDate && search.endDate
+    ? 'Search Console · ' + displayReportDate(search.startDate) + ' – ' + displayReportDate(search.endDate)
+    : 'No saved Search Console report';
+  $('portal-actions-count').textContent = reports ? actions.length + ' pending' : '—';
+  const summary = $('portal-review-summary');
+  summary.innerHTML = action
+    ? '<div class="portal-attention-row"><strong>' + escapeHtml(action.title) + '</strong><small>' +
+      escapeHtml(action.rationale || 'Review the supporting evidence in your saved growth plan.') + '</small></div>'
+    : '<p class="muted">' + (latestPlan ? 'No approvals are waiting in your latest growth plan.' : 'Build a growth plan to see recommendations for review.') + '</p>';
+  $('portal-review-action').textContent = action ? 'Review proposed change' : 'Open technical workspace';
+  renderSearchChart(search);
+
+  const history = (reports || []).slice(0, 6);
+  $('portal-activity').innerHTML = history.length
+    ? '<table><thead><tr><th scope="col">Activity</th><th scope="col">Result</th><th scope="col">Time</th></tr></thead><tbody>' +
+      history.map(report => '<tr><td>' + escapeHtml((report.report_type || 'SEO report').replace(/_/g, ' ')) +
+        '</td><td><span class="workspace-chip ready">Report saved</span></td><td>' +
+        escapeHtml(new Date(report.created_at).toLocaleString()) + '</td></tr>').join('') + '</tbody></table>'
+    : '<p class="muted">' + (selected && !reports ? 'Saved reports could not be loaded.' : 'Your project activity will appear after your first report.') + '</p>';
+
+  const plan = portalPlan || {};
+  const limits = plan.limits || {};
+  const maxProjects = Number(limits.maxProjects) || 0;
+  const maxAudits = Number(limits.auditsPerMonth) || 0;
+  $('portal-plan-name').textContent = (plan.name || 'Your SEO service') + (plan.pilot ? ' · Internal pilot' : '');
+  $('portal-plan-limits').textContent = [
+    maxProjects ? maxProjects + ' website projects' : 'Project access',
+    maxAudits ? maxAudits + ' audits per month' : 'Audit allowance',
+    limits.monitoring ? 'Monitoring included' : 'Monitoring not included'
+  ].join(' · ');
+  $('portal-plan-progress').style.width = (maxProjects ? Math.min(100, 100 * portalProjects.length / maxProjects) : 0) + '%';
+  $('portal-plan-progress-label').textContent = maxProjects
+    ? portalProjects.length + ' of ' + maxProjects + ' website projects used' : 'Your plan usage is shown here.';
+  const benefits=$('portal-plan-benefits');
+  const hasAudit=[...portalReports.values()].some(items=>items.some(report=>report.report_type==='technical_audit'));
+  const hasGrowthPlan=[...portalReports.values()].some(items=>items.some(report=>report.report_type==='growth_plan'));
+  $('portal-sites-count').textContent=reportNumber.format(portalProjects.length);
+  $('portal-reports-count').textContent=reportNumber.format(portalProjects.reduce((total,project)=>total+(Number(project.report_count)||0),0));
  const capabilities=plan.capabilities||{};
  const included=[
  capabilities.technicalAudits?'Technical SEO audits and saved reports':'SEO audit access',
@@ -30,18 +139,33 @@ function updatePortalOverview(){
  const steps=$('portal-next-steps');
  if(steps){
  const rows=[
- ['Add your website',portalMetrics.projects?'Website project added':'Create a project so your reports have a home.',portalMetrics.projects>0],
- ['Run your first review',portalMetrics.hasAudit?'Technical review saved':'Run a technical audit to identify issues.',portalMetrics.hasAudit],
- ['Build your growth plan',portalMetrics.hasGrowthPlan?'Growth plan saved':'Turn findings into prioritized recommendations.',portalMetrics.hasGrowthPlan]
+ ['Add your website',portalProjects.length?'Website project added':'Create a project so your reports have a home.',portalProjects.length>0],
+ ['Run your first review',hasAudit?'Technical review saved':'Run a technical audit to identify issues.',hasAudit],
+ ['Build your growth plan',hasGrowthPlan?'Growth plan saved':'Turn findings into prioritized recommendations.',hasGrowthPlan]
  ];
  steps.innerHTML=rows.map((r,i)=>'<div class="step"><span class="step-no">'+(r[2]?'✓':i+1)+'</span><div><strong>'+escapeHtml(r[0])+'</strong><small>'+escapeHtml(r[1])+'</small></div></div>').join('');
  }
- const activity=$('portal-activity');
- if(activity){
- const rows=portalMetrics.activity.slice(0,4);
- activity.innerHTML=rows.length?rows.map(x=>'<div class="item"><strong>'+escapeHtml(x.label)+'</strong><span class="muted">'+escapeHtml(x.date)+'</span><p>'+escapeHtml(x.detail)+'</p></div>').join(''):'<div class="empty">Your project activity will appear here after your first report.</div>';
- }
 }
+
+$('portal-project').addEventListener('change', updatePortalOverview);
+$('portal-view-history').addEventListener('click', () => activatePortalTab('portal-work'));
+$('portal-review-action').addEventListener('click', () => {
+  const selected = $('portal-project').value;
+  activatePortalTab('seo-workspace');
+  if (!selected) {
+    $('seo-project-name').focus();
+    return;
+  }
+  const project = [...$('seo-projects').querySelectorAll('[data-project]')].find(item => item.dataset.project === selected);
+  const latestPlan = portalReports.get(selected)?.find(report => report.report_type === 'growth_plan');
+  const approval = [...(project?.querySelectorAll('[data-approve-seo-action], [data-approve-implementation]') || [])]
+    .find(button => button.dataset.reportId === latestPlan?.id);
+  const disclosure = approval?.closest('details');
+  if (disclosure) disclosure.open = true;
+  (approval?.closest('.item') || project)?.scrollIntoView({ block: 'start' });
+  approval?.focus({ preventScroll: true });
+});
+
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});const raw=await r.text();let d={};try{d=raw?JSON.parse(raw):{}}catch{}if(!r.ok){const detail=d.error||d.message||('Server returned HTTP '+r.status+(raw?' · '+raw.replace(/<[^>]*>/g,' ').replace(/\\s+/g,' ').trim().slice(0,180):''));const error=new Error(detail);error.status=r.status;throw error}return d}function showMessage(id,msg,error=false){const el=$(id);el.textContent=msg;el.classList.remove('hidden');el.classList.toggle('error',error)}function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}$('upgrade').addEventListener('click',async()=>{
  if(!confirm('Continue to Stripe for SEO Super Agent? You will pay $456 today and every month until canceled if you complete checkout.'))return;
  $('upgrade').disabled=true;
@@ -52,6 +176,9 @@ async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Conte
 });
 $('begin-project').addEventListener('click',()=>{activatePortalTab('seo-workspace');$('seo-project-name').focus()});
 async function load(){try{const d=await api('/api/customer/account');$('signin').classList.add('hidden');$('account').classList.remove('hidden');$('account-email').textContent=d.email;
+ const accessStatus=$('portal-access-status');
+ accessStatus.textContent=({trial:'Trial active',active:'Service active',inactive:'Access inactive'})[d.access]||'Account status unavailable';
+ accessStatus.classList.toggle('ready',d.access==='trial'||d.access==='active');
  $('access-info').textContent=d.access==='trial'?'Your free trial ends '+new Date(d.trialEnd).toLocaleString()+'. No automatic charge. Add a website and run an audit to see your first report.':
  d.access==='active'?(d.ending?'Access ends '+new Date(d.paidUntil).toLocaleString():'Your service is active.'):
  d.canUpgrade?'Your trial or subscription has ended. Saved projects remain in your account.':'Check billing to resolve a payment issue or refresh after checkout.';
@@ -87,7 +214,16 @@ container.querySelectorAll('[data-validate-seo-action]').forEach(b=>b.addEventLi
 container.querySelectorAll('[data-view-implementation-plan]').forEach(b=>b.addEventListener('click',async()=>{try{const p=JSON.parse(decodeURIComponent(b.dataset.savedPlan||'%7B%7D'));if(!Array.isArray(p.steps))throw new Error('Implementation plan is incomplete.');const panel=document.createElement('div');panel.className='item seo-implementation-plan';panel.innerHTML='<h4>Implementation plan · '+escapeHtml(p.status)+'</h4><p>'+escapeHtml(p.summary)+'</p>'+(p.steps||[]).map(step=>'<div class="item"><strong>'+escapeHtml(step.targetUrl||'General task')+'</strong><p>'+escapeHtml(step.task)+'</p>'+(step.contentOutline?.length?'<b>Content outline</b><ol>'+step.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(step.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+step.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+(step.validation?.length?'<b>Validation</b><ul>'+step.validation.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">'+escapeHtml(p.approvalRequired||'')+' Not published; execution disabled.</p>';const existing=b.closest('.item').querySelector('.seo-implementation-plan');if(existing)existing.remove();b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));
 container.querySelectorAll('[data-view-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{try{const d=JSON.parse(decodeURIComponent(b.dataset.savedDraft||'%7B%7D'));if(!d||!Array.isArray(d.items))throw new Error('This saved draft is incomplete. Prepare the draft again.');const panel=document.createElement('div');panel.className='item seo-action-draft';panel.innerHTML='<h4>SEO draft · Owner review required</h4><p>'+escapeHtml(d.summary)+'</p>'+(d.items||[]).map(item=>'<div class="item"><strong>'+escapeHtml(item.targetUrl||'General recommendation')+'</strong>'+(item.titleTag?'<p><b>Title tag:</b> '+escapeHtml(item.titleTag)+'</p>':'')+(item.metaDescription?'<p><b>Meta description:</b> '+escapeHtml(item.metaDescription)+'</p>':'')+(item.h1?'<p><b>H1:</b> '+escapeHtml(item.h1)+'</p>':'')+(item.contentOutline?.length?'<b>Content outline</b><ol>'+item.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(item.proposedChange?'<p>'+escapeHtml(item.proposedChange)+'</p>':'')+(item.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+item.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">Generated '+escapeHtml(d.generatedAt||'')+'. Draft only; no site changes have been applied.</p>';const existing=b.closest('.item').querySelector('.seo-action-draft');if(existing)existing.remove();b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));
 }
-async function loadSeoProjects(){const box=$('seo-projects');try{let d;try{d=await api('/api/customer/seo/projects')}catch(firstError){if(firstError.status!==403)throw firstError;await api('/api/customer/seo/sync',{method:'POST',body:'{}'});d=await api('/api/customer/seo/projects')}if(d.projects.length)$('begin-project').hidden=true;portalPlan=d.plan||null;portalMetrics={projects:d.projects.length,reports:0,findings:0,actions:0,approved:0,hasAudit:false,hasGrowthPlan:false,activity:[]};box.innerHTML=d.projects.length?d.projects.map(p=>'<div class="item" data-project="'+escapeHtml(p.id)+'"><strong>'+escapeHtml(p.name)+'</strong><span class="muted">'+escapeHtml(p.website)+' · '+escapeHtml(p.report_count)+' reports</span><div class="actions"><button class="btn" data-full-analysis="'+escapeHtml(p.id)+'">Run full SEO analysis</button><button class="btn secondary" data-audit="'+escapeHtml(p.id)+'">Run technical audit</button><button class="btn" data-growth-plan="'+escapeHtml(p.id)+'">Build Growth Plan</button><button class="btn secondary" data-reports="'+escapeHtml(p.id)+'">View reports</button><button class="btn secondary" data-google-connect>Connect Google Search Console</button>'+( /^https?:\/\/(www\.)?hayspear\.com(?:\/|$)/i.test(p.website) ? '<button class="btn secondary" data-hayspear-connection>Check BigCommerce connection</button><button class="btn secondary" data-hayspear-products>Load product catalog</button>' : '')+'<button class="btn secondary" data-delete-project="'+escapeHtml(p.id)+'">Delete project</button></div><div class="hayspear-catalog" data-hayspear-catalog></div><details class="project-report-dropdown"><summary>Reports &amp; history · '+escapeHtml(p.report_count)+' reports</summary><div class="project-reports"></div></details></div>').join(''):'<p>No website projects yet.</p>';async function loadHayspearCatalog(card,page=1){const panel=card.querySelector('[data-hayspear-catalog]');if(!panel)return;panel.innerHTML='<p class="muted">Loading BigCommerce products…</p>';try{const r=await api('/api/customer/seo/hayspear/products?page='+page);const products=Array.isArray(r.data)?r.data:[];const pg=r.pagination||{};const history=await api('/api/customer/seo/hayspear/history').catch(()=>({proposals:[]}));const rollbackByProduct=new Map((history.proposals||[]).filter(x=>x.status==='published'&&x.rollbackAvailable).map(x=>[String(x.productId),x.proposalId]));panel.innerHTML='<div class="item"><h4>Hayspear product catalog · Read only</h4><p class="muted">Page '+escapeHtml(pg.currentPage||page)+' · '+escapeHtml(pg.count||products.length)+' products loaded'+(pg.total!=null?' · '+escapeHtml(pg.total)+' total':'')+'</p>'+(products.length?'<div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th>Page title</th><th>Meta description</th><th>Visibility</th><th>Approval workflow</th></tr></thead><tbody>'+products.map(p=>'<tr><td>'+escapeHtml(p.name||'')+'</td><td>'+escapeHtml(p.sku||'—')+'</td><td>'+escapeHtml(p.pageTitle||'—')+'</td><td>'+escapeHtml(p.metaDescription||'—')+'</td><td>'+((p.isVisible)?'Visible':'Hidden')+'</td><td><button class="btn secondary" data-hayspear-propose="'+escapeHtml(p.id)+'">Generate AI SEO recommendation</button>'+(rollbackByProduct.has(String(p.id))?'<button class="btn secondary" data-hayspear-rollback="'+escapeHtml(p.id)+'" data-proposal-id="'+escapeHtml(rollbackByProduct.get(String(p.id)))+'">Rollback last update</button>':'')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No products were returned on this page.</p>')+'<div class="actions">'+(Number(pg.currentPage||page)>1?'<button class="btn secondary" data-hayspear-page="'+(Number(pg.currentPage||page)-1)+'">Previous</button>':'')+(pg.totalPages&&Number(pg.currentPage||page)<Number(pg.totalPages)?'<button class="btn secondary" data-hayspear-page="'+(Number(pg.currentPage||page)+1)+'">Next page</button>':'')+'</div><p class="muted">Catalog data is read-only. No product fields have been changed.</p></div>';panel.querySelectorAll('[data-hayspear-propose]').forEach(b=>b.addEventListener('click',async()=>{
+async function loadSeoProjects(){const box=$('seo-projects');try{let d;try{d=await api('/api/customer/seo/projects')}catch(firstError){if(firstError.status!==403)throw firstError;await api('/api/customer/seo/sync',{method:'POST',body:'{}'});d=await api('/api/customer/seo/projects')}if(d.projects.length)$('begin-project').hidden=true;portalPlan=d.plan||null;
+  portalProjects=d.projects;
+  const selector=$('portal-project');
+  const previous=selector.value;
+  selector.replaceChildren();
+  if(!portalProjects.length)selector.add(new Option('No sites added',''));
+  for(const project of portalProjects)selector.add(new Option(new URL(project.website).hostname,project.id));
+  if(portalProjects.some(project=>project.id===previous))selector.value=previous;
+  selector.disabled=!portalProjects.length;
+  box.innerHTML=d.projects.length?d.projects.map(p=>'<div class="item" data-project="'+escapeHtml(p.id)+'"><strong>'+escapeHtml(p.name)+'</strong><span class="muted">'+escapeHtml(p.website)+' · '+escapeHtml(p.report_count)+' reports</span><div class="actions"><button class="btn" data-full-analysis="'+escapeHtml(p.id)+'">Run full SEO analysis</button><button class="btn secondary" data-audit="'+escapeHtml(p.id)+'">Run technical audit</button><button class="btn" data-growth-plan="'+escapeHtml(p.id)+'">Build Growth Plan</button><button class="btn secondary" data-reports="'+escapeHtml(p.id)+'">View reports</button><button class="btn secondary" data-google-connect>Connect Google Search Console</button>'+( /^https?:\/\/(www\.)?hayspear\.com(?:\/|$)/i.test(p.website) ? '<button class="btn secondary" data-hayspear-connection>Check BigCommerce connection</button><button class="btn secondary" data-hayspear-products>Load product catalog</button>' : '')+'<button class="btn secondary" data-delete-project="'+escapeHtml(p.id)+'">Delete project</button></div><div class="hayspear-catalog" data-hayspear-catalog></div><details class="project-report-dropdown"><summary>Reports &amp; history · '+escapeHtml(p.report_count)+' reports</summary><div class="project-reports"></div></details></div>').join(''):'<p>No website projects yet.</p>';async function loadHayspearCatalog(card,page=1){const panel=card.querySelector('[data-hayspear-catalog]');if(!panel)return;panel.innerHTML='<p class="muted">Loading BigCommerce products…</p>';try{const r=await api('/api/customer/seo/hayspear/products?page='+page);const products=Array.isArray(r.data)?r.data:[];const pg=r.pagination||{};const history=await api('/api/customer/seo/hayspear/history').catch(()=>({proposals:[]}));const rollbackByProduct=new Map((history.proposals||[]).filter(x=>x.status==='published'&&x.rollbackAvailable).map(x=>[String(x.productId),x.proposalId]));panel.innerHTML='<div class="item"><h4>Hayspear product catalog · Read only</h4><p class="muted">Page '+escapeHtml(pg.currentPage||page)+' · '+escapeHtml(pg.count||products.length)+' products loaded'+(pg.total!=null?' · '+escapeHtml(pg.total)+' total':'')+'</p>'+(products.length?'<div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th>Page title</th><th>Meta description</th><th>Visibility</th><th>Approval workflow</th></tr></thead><tbody>'+products.map(p=>'<tr><td>'+escapeHtml(p.name||'')+'</td><td>'+escapeHtml(p.sku||'—')+'</td><td>'+escapeHtml(p.pageTitle||'—')+'</td><td>'+escapeHtml(p.metaDescription||'—')+'</td><td>'+((p.isVisible)?'Visible':'Hidden')+'</td><td><button class="btn secondary" data-hayspear-propose="'+escapeHtml(p.id)+'">Generate AI SEO recommendation</button>'+(rollbackByProduct.has(String(p.id))?'<button class="btn secondary" data-hayspear-rollback="'+escapeHtml(p.id)+'" data-proposal-id="'+escapeHtml(rollbackByProduct.get(String(p.id)))+'">Rollback last update</button>':'')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No products were returned on this page.</p>')+'<div class="actions">'+(Number(pg.currentPage||page)>1?'<button class="btn secondary" data-hayspear-page="'+(Number(pg.currentPage||page)-1)+'">Previous</button>':'')+(pg.totalPages&&Number(pg.currentPage||page)<Number(pg.totalPages)?'<button class="btn secondary" data-hayspear-page="'+(Number(pg.currentPage||page)+1)+'">Next page</button>':'')+'</div><p class="muted">Catalog data is read-only. No product fields have been changed.</p></div>';panel.querySelectorAll('[data-hayspear-propose]').forEach(b=>b.addEventListener('click',async()=>{
   const productId=b.dataset.hayspearPropose;b.disabled=true;b.textContent='AI analyzing product…';
   try{
     const proposal=await api('/api/customer/seo/hayspear/products/'+encodeURIComponent(productId)+'/proposal',{method:'POST',body:JSON.stringify({generate:true})});
@@ -185,7 +321,19 @@ box.querySelectorAll('[data-audit]').forEach(b=>b.addEventListener('click',async
   await loadSeoProjects();
  }catch(e){progress('Analysis stopped: '+e.message+' No website changes were made.');showMessage('seo-project-message',e.message,true);}
  finally{b.disabled=false;b.textContent=original;}
-}));box.querySelectorAll('[data-growth-plan]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Building plan…';try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.growthPlan)+'/growth-plan',{method:'POST',body:'{}'});const p=r.report,target=b.closest('.item').querySelector('.project-reports');target.innerHTML='<div class="item"><h3>SEO Growth Plan</h3><p>'+escapeHtml(p.executiveSummary)+'</p>'+(p.dataGaps?.length?'<h4>Data gaps</h4><ul>'+p.dataGaps.map(x=>'<li>'+escapeHtml(x)+'</li>').join('')+'</ul>':'')+'<h4>Prioritized actions</h4>'+p.actions.map(a=>'<div class="item"><strong>'+escapeHtml(a.priority)+' · '+escapeHtml(a.title)+'</strong><p>'+escapeHtml(a.rationale)+'</p><p class="muted">Evidence: '+escapeHtml(a.evidence)+'</p><ol>'+a.steps.map(x=>'<li>'+escapeHtml(x)+'</li>').join('')+'</ol><p class="muted">Validation: '+escapeHtml(a.validation)+' · KPI: '+escapeHtml(a.kpi)+'</p><p class="muted">Owner approval required before implementation.</p></div>').join('')+'</div>';showMessage('seo-project-message',r.existing?'Loaded saved Growth Plan.':'Growth Plan generated and saved.')}catch(e){showMessage('seo-project-message',e.message,true)}finally{b.disabled=false;b.textContent='Build Growth Plan'}}));box.querySelectorAll('[data-approve-seo-action]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Saving approval…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.approveSeoAction)+'/approve';await api(url,{method:'POST',body:JSON.stringify({})});showMessage('seo-project-message','Approval saved. No website changes have been applied.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Approve this action'}}));box.querySelectorAll('[data-prepare-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Preparing draft…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.prepareSeoDraft)+'/draft';const r=await api(url,{method:'POST',body:'{}'});showMessage('seo-project-message',r.existing?'Loaded saved SEO draft.':'SEO draft prepared and saved. Nothing has been published.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Prepare SEO draft'}}));box.querySelectorAll('[data-view-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/reports');const report=r.reports.find(x=>x.id===b.dataset.reportId);const action=(report?.payload?.actions||[]).find(a=>a.actionId===b.dataset.viewSeoDraft);if(!action?.draft)throw new Error('Saved draft not found.');const d=action.draft;const panel=document.createElement('div');panel.className='item seo-action-draft';panel.innerHTML='<h4>SEO draft · Owner review required</h4><p>'+escapeHtml(d.summary)+'</p>'+(d.items||[]).map(item=>'<div class="item"><strong>'+escapeHtml(item.targetUrl||'General recommendation')+'</strong>'+(item.titleTag?'<p><b>Title tag:</b> '+escapeHtml(item.titleTag)+'</p>':'')+(item.metaDescription?'<p><b>Meta description:</b> '+escapeHtml(item.metaDescription)+'</p>':'')+(item.h1?'<p><b>H1:</b> '+escapeHtml(item.h1)+'</p>':'')+(item.contentOutline?.length?'<b>Content outline</b><ol>'+item.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(item.proposedChange?'<p>'+escapeHtml(item.proposedChange)+'</p>':'')+(item.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+item.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">Generated '+escapeHtml(d.generatedAt||'')+'. Draft only; no site changes have been applied.</p>';b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));box.querySelectorAll('[data-reports]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const target=b.closest('.item').querySelector('.project-reports');target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);const dropdown=b.closest('[data-project]')?.querySelector('.project-report-dropdown');if(dropdown)dropdown.open=true;bindCustomerSeoActionButtons(target)}catch(e){showMessage('seo-project-message',e.message,true)}}));for(const b of box.querySelectorAll('[data-reports]')){try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const projectName=b.closest('.item').querySelector('strong')?.textContent||'Website';portalMetrics.reports+=r.reports.length;for(const report of r.reports){const payload=report.payload||{};const issues=Array.isArray(payload.issues)?payload.issues:(Array.isArray(payload.audit?.issues)?payload.audit.issues:[]);portalMetrics.findings+=issues.length;if(payload.pagesCrawled||payload.audit?.pagesCrawled||report.report_type==='audit')portalMetrics.hasAudit=true;if(report.report_type==='growth_plan'){portalMetrics.hasGrowthPlan=true;const actions=Array.isArray(payload.actions)?payload.actions:[];portalMetrics.actions+=actions.length;portalMetrics.approved+=actions.filter(a=>['approved','draft_prepared','implementation_plan_ready','implementation_approved'].includes(a.status)).length;}portalMetrics.activity.push({label:(report.report_type||'SEO report').split('_').join(' '),date:new Date(report.created_at).toLocaleString(),detail:projectName+' · '+(issues.length?issues.length+' findings':(payload.actions?.length||0)+' recommendations')});}b.closest('.item').querySelector('.project-reports').innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);bindCustomerSeoActionButtons(b.closest('.item').querySelector('.project-reports'))}catch(e){}}portalMetrics.activity.sort((a,b)=>new Date(b.date)-new Date(a.date));updatePortalOverview();}catch(e){box.innerHTML='<p class="muted">'+escapeHtml(e.message)+'</p>'}}async function loadMonitoringSettings(){const select=$('seo-monitor-project');if(!select)return;const items=[...$('seo-projects').querySelectorAll('[data-project]')];select.innerHTML=items.map(el=>'<option value="'+escapeHtml(el.dataset.project)+'">'+escapeHtml(el.querySelector('strong')?.textContent||'Website')+'</option>').join('');if(!items.length){$('seo-monitor-status').textContent='Add a website project before enabling monitoring.';$('seo-monitor-status').classList.remove('hidden');return}try{const d=await api('/api/customer/seo/projects/'+encodeURIComponent(select.value)+'/monitoring');$('seo-monitor-enabled').checked=!!d.schedule.enabled;$('seo-monitor-frequency').value=String(d.schedule.frequency_days||7);const when=d.schedule.next_run_at?' Next run: '+new Date(d.schedule.next_run_at).toLocaleString():'';$('seo-monitor-status').textContent=d.schedule.enabled?'Automatic monitoring is enabled.'+when:'Automatic monitoring is off.';$('seo-monitor-status').classList.remove('hidden')}catch(e){showMessage('seo-monitor-status',e.message,true)}}$('seo-monitor-project').addEventListener('change',loadMonitoringSettings);$('seo-monitor-save').addEventListener('click',async()=>{try{const id=$('seo-monitor-project').value;if(!id)throw new Error('Choose a website project first.');const d=await api('/api/customer/seo/projects/'+encodeURIComponent(id)+'/monitoring',{method:'PUT',body:JSON.stringify({enabled:$('seo-monitor-enabled').checked,frequencyDays:Number($('seo-monitor-frequency').value)})});showMessage('seo-monitor-status',d.schedule.enabled?'Automatic monitoring enabled.':'Automatic monitoring paused.')}catch(e){showMessage('seo-monitor-status',e.message,true)}});$('seo-project-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/customer/seo/projects',{method:'POST',body:JSON.stringify({name:$('seo-project-name').value,website:$('seo-project-website').value})});$('seo-project-form').reset();showMessage('seo-project-message','Website project saved.');await loadSeoProjects()}catch(err){showMessage('seo-project-message',err.message,true)}});async function exportCustomerWorkspace(button){
+}));box.querySelectorAll('[data-growth-plan]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Building plan…';try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.growthPlan)+'/growth-plan',{method:'POST',body:'{}'});const p=r.report,target=b.closest('.item').querySelector('.project-reports');target.innerHTML='<div class="item"><h3>SEO Growth Plan</h3><p>'+escapeHtml(p.executiveSummary)+'</p>'+(p.dataGaps?.length?'<h4>Data gaps</h4><ul>'+p.dataGaps.map(x=>'<li>'+escapeHtml(x)+'</li>').join('')+'</ul>':'')+'<h4>Prioritized actions</h4>'+p.actions.map(a=>'<div class="item"><strong>'+escapeHtml(a.priority)+' · '+escapeHtml(a.title)+'</strong><p>'+escapeHtml(a.rationale)+'</p><p class="muted">Evidence: '+escapeHtml(a.evidence)+'</p><ol>'+a.steps.map(x=>'<li>'+escapeHtml(x)+'</li>').join('')+'</ol><p class="muted">Validation: '+escapeHtml(a.validation)+' · KPI: '+escapeHtml(a.kpi)+'</p><p class="muted">Owner approval required before implementation.</p></div>').join('')+'</div>';showMessage('seo-project-message',r.existing?'Loaded saved Growth Plan.':'Growth Plan generated and saved.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true)}finally{b.disabled=false;b.textContent='Build Growth Plan'}}));box.querySelectorAll('[data-approve-seo-action]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Saving approval…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.approveSeoAction)+'/approve';await api(url,{method:'POST',body:JSON.stringify({})});showMessage('seo-project-message','Approval saved. No website changes have been applied.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Approve this action'}}));box.querySelectorAll('[data-prepare-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Preparing draft…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.prepareSeoDraft)+'/draft';const r=await api(url,{method:'POST',body:'{}'});showMessage('seo-project-message',r.existing?'Loaded saved SEO draft.':'SEO draft prepared and saved. Nothing has been published.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Prepare SEO draft'}}));box.querySelectorAll('[data-view-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/reports');const report=r.reports.find(x=>x.id===b.dataset.reportId);const action=(report?.payload?.actions||[]).find(a=>a.actionId===b.dataset.viewSeoDraft);if(!action?.draft)throw new Error('Saved draft not found.');const d=action.draft;const panel=document.createElement('div');panel.className='item seo-action-draft';panel.innerHTML='<h4>SEO draft · Owner review required</h4><p>'+escapeHtml(d.summary)+'</p>'+(d.items||[]).map(item=>'<div class="item"><strong>'+escapeHtml(item.targetUrl||'General recommendation')+'</strong>'+(item.titleTag?'<p><b>Title tag:</b> '+escapeHtml(item.titleTag)+'</p>':'')+(item.metaDescription?'<p><b>Meta description:</b> '+escapeHtml(item.metaDescription)+'</p>':'')+(item.h1?'<p><b>H1:</b> '+escapeHtml(item.h1)+'</p>':'')+(item.contentOutline?.length?'<b>Content outline</b><ol>'+item.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(item.proposedChange?'<p>'+escapeHtml(item.proposedChange)+'</p>':'')+(item.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+item.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">Generated '+escapeHtml(d.generatedAt||'')+'. Draft only; no site changes have been applied.</p>';b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));box.querySelectorAll('[data-reports]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const target=b.closest('.item').querySelector('.project-reports');target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);const dropdown=b.closest('[data-project]')?.querySelector('.project-report-dropdown');if(dropdown)dropdown.open=true;bindCustomerSeoActionButtons(target)}catch(e){showMessage('seo-project-message',e.message,true)}}));portalReports.clear();
+ await Promise.all(Array.from(box.querySelectorAll('[data-reports]'),async button=>{
+  try{
+   const projectId=button.dataset.reports;
+   const {reports}=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/reports');
+   portalReports.set(projectId,reports);
+   const target=button.closest('[data-project]').querySelector('.project-reports');
+   target.innerHTML=renderCustomerSeoReports(reports,projectId);
+   bindCustomerSeoActionButtons(target);
+  }catch{}
+ }));
+ updatePortalOverview();
+ }catch(e){box.innerHTML='<p class="muted">'+escapeHtml(e.message)+'</p>'}}async function loadMonitoringSettings(){const select=$('seo-monitor-project');if(!select)return;const items=[...$('seo-projects').querySelectorAll('[data-project]')];select.innerHTML=items.map(el=>'<option value="'+escapeHtml(el.dataset.project)+'">'+escapeHtml(el.querySelector('strong')?.textContent||'Website')+'</option>').join('');if(!items.length){$('seo-monitor-status').textContent='Add a website project before enabling monitoring.';$('seo-monitor-status').classList.remove('hidden');return}try{const d=await api('/api/customer/seo/projects/'+encodeURIComponent(select.value)+'/monitoring');$('seo-monitor-enabled').checked=!!d.schedule.enabled;$('seo-monitor-frequency').value=String(d.schedule.frequency_days||7);const when=d.schedule.next_run_at?' Next run: '+new Date(d.schedule.next_run_at).toLocaleString():'';$('seo-monitor-status').textContent=d.schedule.enabled?'Automatic monitoring is enabled.'+when:'Automatic monitoring is off.';$('seo-monitor-status').classList.remove('hidden')}catch(e){showMessage('seo-monitor-status',e.message,true)}}$('seo-monitor-project').addEventListener('change',loadMonitoringSettings);$('seo-monitor-save').addEventListener('click',async()=>{try{const id=$('seo-monitor-project').value;if(!id)throw new Error('Choose a website project first.');const d=await api('/api/customer/seo/projects/'+encodeURIComponent(id)+'/monitoring',{method:'PUT',body:JSON.stringify({enabled:$('seo-monitor-enabled').checked,frequencyDays:Number($('seo-monitor-frequency').value)})});showMessage('seo-monitor-status',d.schedule.enabled?'Automatic monitoring enabled.':'Automatic monitoring paused.')}catch(e){showMessage('seo-monitor-status',e.message,true)}});$('seo-project-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/customer/seo/projects',{method:'POST',body:JSON.stringify({name:$('seo-project-name').value,website:$('seo-project-website').value})});$('seo-project-form').reset();showMessage('seo-project-message','Website project saved.');await loadSeoProjects()}catch(err){showMessage('seo-project-message',err.message,true)}});async function exportCustomerWorkspace(button){
  const original=button.textContent;
  button.disabled=true;
  button.textContent='Preparing export…';
@@ -262,7 +410,7 @@ async function loadWorkHistory(){
  }catch(error){showMessage('customer-work-status',error.message||'Could not load work history.',true);list.innerHTML='<p class="muted">Work history could not be loaded. Try Refresh.</p>'}
 }
 $('customer-work-refresh').addEventListener('click',()=>loadWorkHistory());
-function activatePortalTab(id){const allowed=['portal-overview','seo-workspace','portal-automation','portal-work','portal-service','portal-billing'];if(!allowed.includes(id))id='portal-overview';document.querySelectorAll('[data-portal-tab]').forEach(button=>{const active=button.dataset.portalTab===id;button.classList.toggle('active',active);button.setAttribute('aria-selected',active?'true':'false')});allowed.forEach(viewId=>{const view=$(viewId);if(view)view.hidden=viewId!==id});const target=$(id);if(target)target.scrollIntoView({behavior:'smooth',block:'start'});}
+function activatePortalTab(id){const allowed=['portal-overview','seo-workspace','portal-automation','portal-work','portal-service','portal-billing'];if(!allowed.includes(id))id='portal-overview';document.querySelectorAll('[data-portal-tab]').forEach(button=>{const active=button.dataset.portalTab===id;button.classList.toggle('active',active);button.setAttribute('aria-selected',active?'true':'false')});allowed.forEach(viewId=>{const view=$(viewId);if(view)view.hidden=viewId!==id});const target=$(id);if(target)window.scrollTo({top:0});}
 $('export-workspace').addEventListener('click',event=>exportCustomerWorkspace(event.currentTarget));
 document.querySelectorAll('[data-portal-tab]').forEach(button=>button.addEventListener('click',()=>activatePortalTab(button.dataset.portalTab)));
 const magic=params.get('token');if(magic){history.replaceState({},'',location.pathname);api('/api/customer/verify-link',{method:'POST',body:JSON.stringify({token:magic})}).then(d=>{token=d.token;sessionStorage.setItem(tokenKey,token);load()}).catch(e=>showMessage('request-message',e.message,true))}else if(token)load()})();

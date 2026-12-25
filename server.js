@@ -1102,7 +1102,7 @@ app.post('/api/customer/seo/projects/:id/audit', customerSession, requireSeoFunc
         for(const property of ordered){
           try{
             const endDate=new Date(Date.now()-3*86400000).toISOString().slice(0,10),startDate=new Date(Date.now()-31*86400000).toISOString().slice(0,10);
-            selectedReport=await searchConsoleReport({accessToken,siteUrl:property.siteUrl,startDate,endDate});
+            selectedReport=await searchConsoleReport({accessToken,siteUrl:property.siteUrl,startDate,endDate,includeDaily:true});
             selectedReport.keywordOpportunities=buildKeywordOpportunities(selectedReport);
             selectedReport.selectedPropertyPermission=property.permissionLevel||'unknown';
             break;
@@ -3365,6 +3365,63 @@ app.get('/api/automation/status', requireAuth, async (req,res) => {
   const scheduled=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
   res.json({ok:true,scheduledExecution:true,schedulerMode:'best_effort_while_service_awake',scheduleHours:24,schedulerNote:'Runs on startup and checks every 15 minutes while this web service is awake. A sleeping free service cannot guarantee exact-time daily execution.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
 });
+app.get('/api/admin/overview', requireAuth, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!pool || !storageReady) return res.status(503).json({ error: 'Dashboard data requires PostgreSQL storage.' });
+  try {
+    const [members, jobs, daily, customers] = await Promise.all([
+      pool.query(`SELECT
+        count(*) FILTER (WHERE subscription IS NULL AND trial_end > now())::int AS trials,
+        count(*) FILTER (WHERE status = 'active' AND paid_until > now())::int AS paid,
+        count(*) FILTER (WHERE status IN ('past_due', 'unpaid', 'invalid_price'))::int AS billing_issues
+        FROM seo_memberships`),
+      pool.query("SELECT count(*)::int AS failed FROM autorevenue_ai_jobs WHERE status = 'failed'"),
+      pool.query(`WITH report_window AS (SELECT (now() AT TIME ZONE 'UTC')::date AS today),
+        days AS (SELECT today - n AS day FROM report_window, generate_series(0, 6) AS n),
+        outcomes AS (
+          SELECT (updated_at AT TIME ZONE 'UTC')::date AS day, status
+          FROM autorevenue_ai_jobs, report_window
+          WHERE status IN ('completed','failed')
+            AND updated_at >= ((today - 6)::timestamp AT TIME ZONE 'UTC')
+            AND updated_at < ((today + 1)::timestamp AT TIME ZONE 'UTC')
+        )
+        SELECT to_char(days.day,'YYYY-MM-DD') AS date,
+          count(*) FILTER (WHERE status = 'completed')::int AS completed,
+          count(*) FILTER (WHERE status = 'failed')::int AS failed
+        FROM days LEFT JOIN outcomes USING (day) GROUP BY days.day ORDER BY days.day`),
+      pool.query(`SELECT m.email,m.status,m.subscription,m.trial_end,m.paid_until,
+          a.project,a.audit_status,a.activity_at
+        FROM seo_memberships m
+        LEFT JOIN autorevenue_ai_seo_customers c ON c.email = m.email
+        LEFT JOIN LATERAL (
+          SELECT p.name AS project, j.status AS audit_status, j.updated_at AS activity_at
+          FROM autorevenue_ai_seo_audit_jobs j
+          JOIN autorevenue_ai_seo_projects p ON p.id = j.project_id AND p.customer_id = j.customer_id
+          WHERE j.customer_id = c.id ORDER BY j.updated_at DESC LIMIT 1
+        ) a ON true
+        ORDER BY a.activity_at DESC NULLS LAST, m.trial_end DESC NULLS LAST, m.email
+        LIMIT 100`)
+    ]);
+    const totals = members.rows[0];
+    res.json({
+      trials: totals.trials,
+      paid: totals.paid,
+      monthlyTestRevenueCents: totals.paid * membership.monthlyPriceCents,
+      billingIssues: totals.billing_issues,
+      failedJobs: jobs.rows[0].failed,
+      automationEnabled: state.settings?.automation?.masterEnabled !== false,
+      dailyRuns: daily.rows,
+      customers: customers.rows.map(row => ({
+        email: row.email, project: row.project, access: membership.access(row),
+        billingStatus: row.status, auditStatus: row.audit_status, activityAt: row.activity_at
+      }))
+    });
+  } catch (error) {
+    console.error('Admin overview load failed:', error.message);
+    res.status(503).json({ error: 'Dashboard data is temporarily unavailable.' });
+  }
+});
+
 app.get('/api/automation/worker-status',requireAuth,async(req,res)=>{
   if(!pool||!storageReady)return res.status(503).json({ok:false,workerReady:false,reason:'PostgreSQL storage is required for durable background execution.'});
   try{

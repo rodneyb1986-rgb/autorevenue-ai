@@ -88,24 +88,45 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
 .portal-tab{white-space:normal;min-height:44px}
 .btn{max-width:100%;white-space:normal}
 }
-</style></head>
-<body>
+</style><link rel="stylesheet" href="/portal-refresh.css?v=1"></head>
+<body class="customer-workspace">
 <main class="wrap">
 <div class="top"><div class="brand"><span class="brand-mark">AR</span><span>AutoRevenue AI <small class="muted">CLIENT WORKSPACE</small></span></div><a href="/">Back to AutoRevenue AI</a></div>
 <section class="card signin-card" id="signin"><div class="eyebrow">SECURE CUSTOMER ACCESS</div><h1>SEO Super Agent</h1><p>New here? Verify your email to start a 14-day free trial. No card required. Access ends unless you choose to upgrade for $456/month. Returning customers can sign in below. We’ll email a one-time sign-in link—no password required.</p><form id="request-form"><label for="email">Email address</label><input id="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@example.com"><button class="btn" type="submit">Email me a secure sign-in link</button></form><div id="request-message" class="notice hidden" role="status"></div></section>
 <section id="account" class="hidden">
-<section class="card"><div class="eyebrow">SEO SUPER AGENT</div>
-<p id="access-info" aria-live="polite"></p>
-<button type="button" class="btn" id="upgrade" hidden>Upgrade for $456/month</button>
-<button type="button" class="btn secondary" id="begin-project" hidden>Add your first website</button>
-<p id="upgrade-message" role="status"></p></section>
-<section class="card hero"><div><div class="eyebrow">YOUR SEO SERVICE · CUSTOMER DASHBOARD</div><h1>SEO Super Agent</h1><p>See what’s been reviewed, what needs attention and what comes next. Your reports and recommendations stay private to your account.</p><span class="tag">PRIVATE CLIENT PORTAL</span></div><div class="hero-side"><div><span class="muted">SIGNED IN AS</span><strong id="account-email"></strong></div><button class="btn secondary" id="logout" type="button">Sign out</button></div></section>
-<div class="metrics" aria-label="Your service at a glance"><div class="metric"><span>Website projects</span><strong id="portal-sites-count">0</strong><span>Sites in your workspace</span></div><div class="metric"><span>Reports & reviews</span><strong id="portal-reports-count">0</strong><span>Saved to your account</span></div><div class="metric"><span>Issues identified</span><strong id="portal-findings-count">0</strong><span>Across completed audits</span></div><div class="metric"><span>Growth actions</span><strong id="portal-actions-count">0</strong><span>Recommendations to work through</span></div></div>
-<nav class="portal-nav" aria-label="Customer portal sections" role="tablist"><button type="button" class="portal-tab active" data-portal-tab="portal-overview" role="tab" aria-selected="true">Overview</button><button type="button" class="portal-tab" data-portal-tab="seo-workspace" role="tab" aria-selected="false">Websites & reports</button><button type="button" class="portal-tab" data-portal-tab="portal-work" role="tab" aria-selected="false">Work history</button><button type="button" class="portal-tab" data-portal-tab="portal-automation" role="tab" aria-selected="false">AI controls</button><button type="button" class="portal-tab" data-portal-tab="portal-service" role="tab" aria-selected="false">Your service</button><button type="button" class="portal-tab" data-portal-tab="portal-billing" role="tab" aria-selected="false">Orders & billing</button></nav>
-<section class="split portal-view" id="portal-overview" role="tabpanel">
-<div class="card"><div class="panel-head"><h2>Your next steps</h2><span class="tag">GUIDED</span></div><div class="step-list" id="portal-next-steps"><div class="step"><span class="step-no">1</span><div><strong>Add your website</strong><small>Create a project so reports and recommendations have a home.</small></div></div><div class="step"><span class="step-no">2</span><div><strong>Run your first review</strong><small>Check technical SEO and see what needs attention.</small></div></div><div class="step"><span class="step-no">3</span><div><strong>Build your growth plan</strong><small>Turn findings into prioritized actions you can review and approve.</small></div></div></div><p class="footnote">Progress updates as you complete work in your portal.</p></div>
-<div class="card"><div class="panel-head"><h2>Recent activity</h2><span class="tag">LIVE FROM YOUR REPORTS</span></div><div id="portal-activity"><div class="empty">Your project activity will appear here after your first report.</div></div></div>
-</section>
+<aside class="customer-sidebar" aria-label="Workspace navigation">
+ <div class="workspace-brand"><span aria-hidden="true">↗</span> AutoRevenue AI</div>
+ <nav class="portal-nav" aria-label="Customer portal sections" role="tablist"><button type="button" class="portal-tab active" data-portal-tab="portal-overview" role="tab" aria-selected="true">Overview</button><button type="button" class="portal-tab" data-portal-tab="seo-workspace" role="tab" aria-selected="false">Technical audit & reports</button><button type="button" class="portal-tab" data-portal-tab="portal-work" role="tab" aria-selected="false">Agent activity</button><button type="button" class="portal-tab" data-portal-tab="portal-automation" role="tab" aria-selected="false">Agent settings</button><button type="button" class="portal-tab" data-portal-tab="portal-service" role="tab" aria-selected="false">Service & monitoring</button><button type="button" class="portal-tab" data-portal-tab="portal-billing" role="tab" aria-selected="false">Billing</button></nav>
+ <div class="sidebar-foot"><span class="workspace-avatar" aria-hidden="true">C</span><div><strong id="account-email"></strong><button type="button" class="logout" id="logout">Sign out</button></div></div>
+</aside>
+<div class="customer-main">
+ <header class="customer-toolbar">
+  <label for="portal-project">Website <select id="portal-project" disabled><option value="">No sites added</option></select></label>
+  <span class="workspace-chip" id="portal-search-period">Search Console reporting window</span>
+ </header>
+ <div class="customer-title"><h1>SEO Super Agent</h1><span id="portal-access-status" class="workspace-chip">Account access</span></div>
+ <p class="customer-description">Search performance, site health, and agent activity.</p>
+ <div class="customer-account"><p id="access-info" aria-live="polite"></p>
+  <button type="button" class="btn" id="upgrade" hidden>Upgrade for $456/month</button>
+  <button type="button" class="btn secondary" id="begin-project" hidden>Add your first website</button>
+  <p id="upgrade-message" role="status"></p>
+ </div>
+ <section class="portal-view" id="portal-overview" role="tabpanel">
+  <div class="metrics portal-metrics" aria-label="Website at a glance">
+   <div class="metric"><span>Organic clicks</span><strong id="portal-clicks">—</strong><small>Search Console</small></div>
+   <div class="metric"><span>Impressions</span><strong id="portal-impressions">—</strong><small>Search Console</small></div>
+   <div class="metric"><span>Pages crawled</span><strong id="portal-crawled">—</strong><small>Latest technical audit</small></div>
+   <div class="metric"><span>Audit findings</span><strong id="portal-findings-count">—</strong><small>Latest technical audit</small></div>
+  </div>
+  <div class="portal-overview-grid">
+   <section class="card portal-chart"><div class="panel-head"><h2>Organic search clicks</h2><span class="chart-key"><i></i> Search Console</span></div><div id="portal-search-chart" aria-live="polite"><p class="muted">Add a website to see search data.</p></div></section>
+   <section class="card portal-attention"><div class="panel-head"><h2>Needs your approval</h2><span id="portal-actions-count" class="workspace-chip attention">—</span></div><div id="portal-review-summary"><p class="muted">Recommendations will appear once a growth plan is saved.</p></div><button type="button" class="btn primary full" id="portal-review-action">Open technical workspace</button></section>
+  </div>
+  <section class="card portal-activity">
+   <div class="panel-head"><h2>Agent activity</h2><button class="portal-link" id="portal-view-history" type="button">Recent activity →</button></div>
+   <div id="portal-activity" class="portal-table" aria-live="polite"><p class="muted">Your project activity will appear here after your first report.</p></div>
+  </section>
+ </section>
 <section class="card portal-view" id="seo-workspace" role="tabpanel" hidden><div class="panel-head"><div><div class="eyebrow">YOUR WORKSPACE</div><h2>Websites, reports & recommendations</h2><p class="muted">Manage projects, run reviews, and work through recommendations with clear approval steps.</p><a href="/seo-agent-guide.html" target="_blank" rel="noopener">Read the SEO Super Agent guide →</a></div><span class="tag">SEO WORKSPACE</span></div>
 <div class="actions" style="margin:12px 0"><button class="btn secondary" id="export-workspace" type="button">Download my workspace data</button><span class="muted">Export your account details, website projects and saved reports.</span></div><div id="workspace-export-status" class="notice hidden" role="status" aria-live="polite"></div>
 <div class="panel"><h3>Add a website project</h3><p class="muted">Start with your main business website. You can add more sites if your plan allows.</p><form id="seo-project-form"><div class="split"><div><label for="seo-project-name">Project name</label><input id="seo-project-name" maxlength="120" required placeholder="My business website"></div><div><label for="seo-project-website">Website URL</label><input id="seo-project-website" type="url" required placeholder="https://example.com"></div></div><button class="btn" type="submit">＋ Add website project</button></form><div id="seo-project-message" class="notice hidden" role="status"></div></div>
@@ -143,10 +164,12 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
 <section class="split portal-view" id="portal-service" role="tabpanel" hidden>
 <div class="card"><div class="eyebrow">YOUR SUBSCRIPTION</div><h2 id="portal-plan-name">Your service plan</h2><p id="portal-plan-limits" class="muted">Your plan details will appear here.</p><div class="progress-track"><div class="progress-fill" id="portal-plan-progress"></div></div><p id="portal-plan-progress-label" class="footnote">Workspace usage will appear here.</p><h3>What’s included</h3><div id="portal-plan-benefits"><p class="muted">Your included services are shown once your workspace loads.</p></div></div>
 <div class="card"><div class="eyebrow">AUTOMATED CHECK-INS</div><h2>Website monitoring</h2><p class="muted">Schedule recurring technical audits when included in your plan. Monitoring reports findings; it does not publish changes to your website.</p><label for="seo-monitor-project">Website project</label><select id="seo-monitor-project" required></select><label for="seo-monitor-frequency">Audit frequency</label><select id="seo-monitor-frequency"><option value="7">Weekly</option><option value="30">Monthly</option></select><label style="display:flex;gap:10px;align-items:center;font-weight:600"><input id="seo-monitor-enabled" type="checkbox" style="width:auto"> Enable automatic technical audits</label><button class="btn secondary" id="seo-monitor-save" type="button">Save monitoring settings</button><div id="seo-monitor-status" class="notice hidden" role="status"></div></div>
+<div class="card"><div class="panel-head"><h2>Your next steps</h2></div><div class="step-list" id="portal-next-steps"><div class="step"><span class="step-no">1</span><div><strong>Add your website</strong><small>Create a project so reports and recommendations have a home.</small></div></div><div class="step"><span class="step-no">2</span><div><strong>Run your first review</strong><small>Check technical SEO and see what needs attention.</small></div></div><div class="step"><span class="step-no">3</span><div><strong>Build your growth plan</strong><small>Turn findings into prioritized actions you can review and approve.</small></div></div></div><p class="footnote">Progress updates as you complete work in your portal.</p><p class="muted"><strong id="portal-sites-count">0</strong> website projects · <strong id="portal-reports-count">0</strong> saved reports</p></div>
 </section>
 <section class="card portal-view" id="portal-billing" role="tabpanel" hidden><div class="panel-head"><div><div class="eyebrow">ACCOUNT & PURCHASES</div><h2>Orders, downloads & billing</h2></div><button class="btn secondary" id="billing" type="button">Manage billing</button></div><div class="split"><div><h3>Orders & downloads</h3><div id="orders"><p class="muted">Loading purchases…</p></div></div><div><h3>Subscriptions</h3><div id="subscriptions"><p class="muted">Loading subscriptions…</p></div></div></div></section>
 <div id="account-message" class="notice hidden" role="status"></div>
+</div>
 </section>
 </main>
-<script src="/customer-portal.js?v=20261223-baseline" defer></script>
+<script src="/customer-portal.js?v=20261225-portal-1" defer></script>
 </body></html>

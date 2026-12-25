@@ -1,0 +1,299 @@
+#app, .customer-workspace #account {
+  --bg: #f2f5fa;
+  --side: #0b1430;
+  --panel: #fff;
+  --panel2: #edf3fb;
+  --surface: #f6f8fc;
+  --line: #cbd6e5;
+  --text: #0d172b;
+  --muted: #465875;
+  --cyan: #064fdb;
+  --accent: #064fdb;
+  --green: #066534;
+  --gold: #754300;
+  --red: #a42525;
+  color-scheme: light;
+  color: var(--text);
+  background: var(--bg);
+}
+
+#app .sidebar, .customer-sidebar {
+  background: var(--side);
+  color: #fff;
+  border: 0;
+  padding: 24px 15px 15px;
+}
+
+#app .brand, .workspace-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 8px 24px;
+  font-size: clamp(17px, 1.55vw, 23px);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+#app .brand-mark, .workspace-brand span {
+  display: block;
+  width: auto;
+  height: auto;
+  background: none;
+  color: #69a2ff;
+  font-size: 32px;
+  line-height: 1;
+  box-shadow: none;
+}
+
+#app .nav, #app .nav-group summary {
+  color: #e2e9f7;
+  font-size: 14px;
+}
+
+#app .sidebar-foot, .customer-sidebar .sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #e2e9f7;
+  border-top: 1px solid #354462;
+  overflow-wrap: anywhere;
+}
+
+.workspace-avatar {
+  flex: 0 0 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: white;
+  background: #1559d6;
+  font-weight: 750;
+}
+
+#app .logout, .customer-sidebar .logout {
+  border: none;
+  background: transparent;
+  color: #d9e5ff;
+  padding: 4px 0;
+  display: block;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.workspace-nav-icon { width: 18px; text-align: center; font-size: 17px; line-height: 1; }
+
+#app .nav:hover, .customer-sidebar .portal-tab:hover {
+  background: #182c51;
+  color: #fff;
+}
+
+#app .nav.active, .customer-sidebar .portal-tab.active {
+  background: #064fdb;
+  border-color: transparent;
+  color: #fff;
+  box-shadow: none;
+}
+
+#app .main {
+  min-width: 0;
+}
+
+#app .topbar {
+  margin-inline: 0;
+  background: #f2f5faf7;
+  border-color: var(--line);
+}
+
+#app .topbar h1, .customer-title h1 {
+  font-size: clamp(29px, 3.5vw, 47px);
+  letter-spacing: -.04em;
+  line-height: 1.1;
+}
+
+#app .eyebrow, #app .muted, #app .empty, #app .activity,
+.customer-main .eyebrow, .customer-main .footnote {
+  color: var(--muted);
+}
+
+#app .panel, #app .metric, .customer-main .card, .customer-main .metric {
+  min-width: 0;
+  background: var(--panel);
+  border-color: var(--line);
+  border-radius: 13px;
+  box-shadow: none;
+}
+
+#app :is(.config, .quick, .record, .result, .status, .agent-worker-stat, .agent-worker-department,
+    .agent-chat-messages, .agent-chat-message, .agent-run-card, .agent-command, .chart-area,
+    .plan-step, .nav-group-items, .log-entry, .log-entry pre),
+.customer-main :is(.panel, .item, .step, .notice, .seo-ai-review, .seo-ai-review-grid article,
+    .seo-ai-review-section, .seo-gsc-metrics span, .seo-gsc-queries > div, .hayspear-catalog tr,
+    .project-report-dropdown, .step-no) {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--text);
+}
+#app .sidebar .nav-group-items { background: transparent; }
+#app :is(.record p, .agent-run-meta, .log-source, legend, label, select option),
+.customer-main :is(label, .metric span, .metric small, .seo-gsc-queries > div span, .seo-ai-review h4) {
+  color: var(--muted);
+}
+#app :is(input, select, textarea), .customer-main :is(input, select, textarea) {
+  background: #fff;
+  border-color: var(--line);
+  color: var(--text);
+}
+#app select option { background: #fff; }
+#app :is(.tag, .warn), .customer-main .tag {
+  background: #fff2d4;
+  color: #754300;
+  border-color: #ead4a4;
+}
+#app :is(.ok, .status.ok), .workspace-chip.ready {
+  background: #e5f6e9;
+  color: #086637;
+}
+#app :is(.secondary, .mini, .outline), .customer-main .btn.secondary {
+  background: #eaf1fc;
+  border-color: #bccbe2;
+  color: #1c3b6f;
+  box-shadow: none;
+}
+#app .btn.primary, .customer-main .btn:not(.secondary) {
+  background: #064fdb;
+  color: #fff;
+  box-shadow: none;
+}
+#app :focus-visible, .customer-workspace #account :focus-visible {
+  outline: 3px solid #447bec;
+  outline-offset: 2px;
+}
+#app .sidebar :focus-visible, .customer-sidebar :focus-visible { outline-color: #97bcff; }
+
+.workspace-heading, .customer-title, .customer-toolbar, .customer-account {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.workspace-heading p, .customer-description { margin: 0; color: var(--muted); }
+.workspace-heading { margin: 0 0 17px; }
+.workspace-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #e7edf7;
+  color: #324867;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: normal;
+}
+.workspace-chip.attention { background: #fff1cf; color: #754300; }
+.portal-metrics { margin: 16px 0; }
+.portal-metrics .metric strong { color: var(--text); font-size: clamp(24px, 3vw, 39px); }
+.portal-metrics .metric span, .portal-metrics .metric small { font-size: 13px; }
+.portal-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+}
+.portal-overview-grid > *, .portal-activity { margin-top: 0; }
+.portal-overview-grid .panel-head, .portal-activity .panel-head { flex-wrap: wrap; }
+.portal-overview-grid h2, .portal-activity h2 { margin: 0; font-size: clamp(17px, 1.7vw, 23px); }
+.portal-attention { display: flex; flex-direction: column; }
+.portal-attention .full { width: 100%; justify-content: center; margin-top: auto; }
+.portal-attention-row {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 0 0 10px;
+  background: var(--surface);
+}
+.portal-attention button.portal-attention-row {
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.portal-attention-row small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.portal-activity { margin-top: 16px; }
+.portal-table { overflow-x: auto; }
+.portal-table table { border-collapse: collapse; width: 100%; text-align: left; }
+.portal-table th { background: #e9eff8; font-weight: 700; }
+.portal-table :is(th, td) { padding: 9px 11px; border-bottom: 1px solid var(--line); }
+.portal-table td { overflow-wrap: anywhere; }
+.portal-table td:last-child { white-space: nowrap; }
+.portal-link {
+  color: var(--accent);
+  padding: 4px 0;
+  font-weight: 700;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.portal-subtitle { margin: 24px 0 0; font-size: 20px; }
+.chart-key { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.chart-key i { width: 10px; height: 10px; background: #1460e6; border-radius: 2px; }
+.chart-key i:nth-child(2) { background: #b8680b; margin-left: 6px; }
+.portal-chart canvas { width: 100%; height: auto; display: block; }
+.portal-chart details { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.portal-chart summary { cursor: pointer; }
+.portal-chart-plot {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 9px;
+  background: repeating-linear-gradient(to top, transparent 0 39px, #dce5f3 39px 40px);
+  border-bottom: 1px solid var(--line);
+}
+.portal-chart-day { display: grid; grid-template-rows: 160px auto auto; text-align: center; }
+.portal-chart-column { display: flex; flex-direction: column-reverse; justify-content: flex-start; align-items: stretch; padding: 0 5px; }
+.portal-chart-column span { background: #1460e6; }
+.portal-chart-column span + span { background: #b8680b; }
+.portal-chart-day small { background: var(--panel); padding-top: 3px; color: var(--muted); font-size: 11px; }
+
+.customer-workspace:has(#account:not(.hidden)) { background: #f2f5fa; }
+.customer-workspace .wrap:has(#account:not(.hidden)) { width: 100%; max-width: none; margin: 0; }
+.customer-workspace .wrap:has(#account:not(.hidden)) > .top { display: none; }
+.customer-workspace #account { display: grid; grid-template-columns: minmax(216px, 19%) minmax(0, 1fr); min-height: 100vh; }
+.customer-sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; display: flex; flex-direction: column; overflow-y: auto; }
+.customer-sidebar .portal-nav { position: static; display: grid; gap: 5px; padding: 0; background: transparent; overflow: visible; }
+.customer-sidebar .portal-tab { text-align: left; padding: 10px 12px; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: #edf2fc; font-size: 14px; }
+.customer-sidebar .sidebar-foot { margin-top: auto; padding-top: 14px; font-size: 12px; }
+.customer-main { min-width: 0; padding: 16px clamp(16px, 3vw, 42px) 32px; }
+.customer-toolbar { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 11px; margin-bottom: 18px; }
+.customer-toolbar label { display: flex; gap: 8px; align-items: center; margin: 0; width: min(290px, 100%); }
+.customer-toolbar select { margin: 0; min-width: 0; }
+.customer-title h1 { margin: 0; }
+.customer-description { margin-top: 5px; }
+.customer-account p { font-size: 12px; margin: 0; }
+.customer-account { margin-top: 8px; }
+.customer-main .chart-key { flex-shrink: 0; }
+.customer-main #portal-search-chart > p { padding: 32px 0; }
+.customer-main .portal-activity .panel-head { margin-bottom: 7px; }
+
+@media (max-width: 900px) {
+  .portal-overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .portal-attention { grid-row: 1; }
+}
+@media (max-width: 760px) {
+  .customer-workspace #account { display: block; }
+  .customer-sidebar { position: static; height: auto; padding: 12px; }
+  .customer-sidebar .portal-nav { display: flex; overflow-x: auto; }
+  .customer-sidebar .portal-tab { white-space: nowrap; }
+  .customer-sidebar .sidebar-foot { margin-top: 5px; }
+  .customer-sidebar .workspace-brand, #app .brand { padding-bottom: 10px; }
+  #app .sidebar { padding: 12px; }
+  #app .topbar .status { display: none; }
+  .portal-table :is(th, td) { padding: 7px; font-size: 12px; }
+}
+.portal-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
