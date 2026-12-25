@@ -1525,17 +1525,22 @@ app.get('/api/customer/account', customerSession, (req,res) => {
   if(row.subscription) subscriptions.unshift({productName:'SEO Super Agent',status:row.status,currentPeriodEnd:row.paid_until,cancelAtPeriodEnd:row.ending});
   res.json({email,orders,subscriptions,seoAccess:isProductionPilotEmail(email),access:plan?.trial?'trial':plan?'active':'inactive',
     trialEnd:row.trial_end,ending:row.ending,paidUntil:row.paid_until,
-    canUpgrade:!!row.email && (!plan||plan.trial) && (!row.subscription||['incomplete_expired','canceled'].includes(row.status))});
+    canUpgrade:!!row.email && (!plan||plan.trial) && (!row.subscription||['incomplete_expired','canceled'].includes(row.status)),
+    canFoundingOffer:!!row.email && (!plan||plan.trial) && !row.subscription});
 });
 app.post('/api/customer/upgrade', customerSession, limited('seo-upgrade',6,600000), async(req,res)=>{
   try {
     const plan=getCustomerSeoEntitlement(req.customerEmail);
-    if(req.body?.confirmMonthlyUsd!==456 || (plan&&!plan.trial))
-      return res.status(409).json({error:'Confirm the $456 monthly plan or manage your current subscription.'});
-    const url=await membership.upgrade(pool,getStripeClient(),req.customerEmail,new URL(process.env.APP_BASE_URL).origin,String(process.env.STRIPE_MODE).trim().toLowerCase()==='live');
+    const offer=membership.confirmedOffer(req.body);
+    if(!offer || (plan&&!plan.trial))
+      return res.status(409).json({error:'Confirm the exact monthly and renewal price of your chosen plan or manage your current subscription.'});
+    const url=await membership.upgrade(pool,getStripeClient(),req.customerEmail,new URL(process.env.APP_BASE_URL).origin,String(process.env.STRIPE_MODE).trim().toLowerCase()==='live',offer);
     if(!url) return res.status(409).json({error:'Checkout is processing or a subscription already exists. Refresh your account.'});
     res.json({url});
-  }catch{res.status(503).json({error:'Checkout is temporarily unavailable.'});}
+  }catch(error){
+    if(error instanceof membership.OfferUnavailable)return res.status(409).json({error:error.message});
+    res.status(503).json({error:'Checkout is temporarily unavailable. No payment has been made by this request.'});
+  }
 });
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
