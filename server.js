@@ -25,6 +25,8 @@ const { SITE: SEO_ARTICLE_SITE, REPOSITORY: SEO_ARTICLE_REPOSITORY, validateArti
 const { getSeoTier } = require('./lib/seo-tiers');
 const { validateHayspearManagerUrl, hayspearSandboxPublishGate } = require('./lib/hayspear-seo-guard');
 const { seedApprovedLamarProspects } = require('./lib/seed-lamar-prospects');
+const { updateContentStudio, scheduledContentReview } = require('./lib/content-studio');
+const { isDeepStrictEqual } = require('node:util');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
 const { DEPARTMENT_SCHEDULE, getDueDepartmentJobs } = require('./lib/agent-schedule');
 
@@ -174,6 +176,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   }
 });
 app.use(express.json({ limit: '1mb' }));
+app.use((error, req, res, next) => {
+  if (error.type !== 'entity.too.large' || !req.path.startsWith('/api/')) return next(error);
+  res.status(413).json({ error: 'This request is too large. Reload the workspace before retrying. For long drafts, shorten the input.' });
+});
 const { normalizeInvisiblePath } = require('./lib/seo-url-normalization');
 // Redirect legacy URLs containing an invisible word-joiner before static-file lookup.
 app.use((req, res, next) => {
@@ -185,6 +191,7 @@ app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
 let state = structuredClone(DEFAULT_STATE);
+const CONTENT_STUDIO_LISTS = ['content', 'approvals'];
 const STATE_LISTS = ['agentConversations', 'agentLearning', 'agentRuns', 'leads', 'marketingEvents', 'opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'automationRuns', 'agentTasks', 'aiUsage', 'optimizationReports', 'golfOpportunities', 'products', 'orders', 'subscriptions', 'customerLoginTokens', 'customerSessions', 'seoAudits', 'seoSearchConsoleReports', 'seoPageSpeedReports', 'seoCompetitorReports', 'seoStrategyReports', 'seoKeywordResearchReports', 'seoOnPageReports', 'seoLocalReports', 'seoContentDrafts', 'clientIntakeInvites', 'clientIntakes', 'activity'];
 const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 'content', 'services'];
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
@@ -234,8 +241,9 @@ function cleanState(value) {
   const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const out = structuredClone(DEFAULT_STATE);
   for (const key of STATE_LISTS) {
-    const rows = Array.isArray(v[key]) ? v[key].slice(-500) : [];
-    out[key] = rows.map(row => sanitizeJson(row))
+    const rows = Array.isArray(v[key]) ? v[key] : [];
+    const retained = CONTENT_STUDIO_LISTS.includes(key) ? rows : rows.slice(-500);
+    out[key] = retained.map(row => sanitizeJson(row))
       .filter(row => row && typeof row === 'object' && !Array.isArray(row));
   }
   const settings = v.settings && typeof v.settings === 'object' && !Array.isArray(v.settings) ? v.settings : {};
@@ -369,8 +377,19 @@ async function initStorage() {
 }
 let saveQueue = Promise.resolve();
 function saveState(next) {
+  if (typeof next === 'function') return queueStateWrite(current => cleanState(next(current)));
   const normalized = cleanState(next);
+  const unchanged = CONTENT_STUDIO_LISTS.filter(key => isDeepStrictEqual(next[key], state[key]));
+  return queueStateWrite(current => {
+    for (const key of unchanged) normalized[key] = current[key];
+    return normalized;
+  });
+}
+
+function queueStateWrite(update) {
   const write = async () => {
+    const normalized = update(state);
+    if (normalized === state) return state;
     if (pool) {
       const prior = await pool.query('SELECT updated_at FROM autorevenue_ai_state WHERE id = 1');
       const lastBackup = prior.rows[0]?.updated_at ? new Date(prior.rows[0].updated_at).getTime() : 0;
@@ -2424,6 +2443,67 @@ app.put('/api/settings', requireAuth, limited('settings-write', 120, 60 * 1000),
   }
 });
 
+app.get('/api/admin/content/reviews', requireAuth, (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ approvals: state.approvals });
+});
+
+app.post('/api/admin/content/actions', requireAuth, limited('content-write', 120, 60 * 1000), async (req, res) => {
+  try {
+    let result;
+    await queueStateWrite(current => {
+      const change = updateContentStudio(current, req.body);
+      result = change.result;
+      return change.next;
+    });
+    res.set('Cache-Control', 'no-store').json(result);
+  } catch (error) {
+    if (error.status === 400 || error.status === 409) return res.status(error.status).json({ error: error.message });
+    console.error('Content Studio save failed:', error.message);
+    res.status(500).json({ error: 'Could not save the Content Studio change. Try again.' });
+  }
+});
+
+const WORKSPACE_EDITABLE_LISTS = new Set(['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'golfOpportunities']);
+const workspaceDigest = rows => crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+
+app.patch('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
+  const { changes, activity } = req.body || {};
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
+    return res.status(400).json({ error: 'Specify the workspace records to save.' });
+  }
+  const entries = Object.entries(changes);
+  if (entries.some(([key, entry]) => !WORKSPACE_EDITABLE_LISTS.has(key) || !Array.isArray(entry?.rows) ||
+      typeof entry.expected !== 'string' || !/^[a-f0-9]{64}$/.test(entry.expected))) {
+    return res.status(400).json({ error: 'Invalid workspace changes.' });
+  }
+  const event = typeof activity?.message === 'string' && activity.message.trim() && typeof activity.at === 'string'
+    ? { message: activity.message.slice(0, 1000), at: activity.at.slice(0, 40) } : null;
+
+  try {
+    const saved = await queueStateWrite(current => {
+      for (const [key, entry] of entries) {
+        if (entry.expected !== workspaceDigest(current[key])) {
+          throw Object.assign(new Error('This section changed since you opened it. The latest records have been loaded. Review them before trying again.'), { status: 409 });
+        }
+      }
+      const next = { ...current };
+      for (const [key, entry] of entries) {
+        const rows = CONTENT_STUDIO_LISTS.includes(key) ? entry.rows : entry.rows.slice(-500);
+        next[key] = rows.map(row => sanitizeJson(row)).filter(row => row && typeof row === 'object' && !Array.isArray(row));
+      }
+      if (event && !current.activity.some(item => item.at === event.at && item.message === event.message)) {
+        next.activity = [event, ...current.activity].slice(0, 100);
+      }
+      return next;
+    });
+    res.json({ sections: Object.fromEntries(entries.map(([key]) => [key, saved[key]])), activity: saved.activity });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ error: error.message });
+    console.error('Workspace section save failed:', error.message);
+    res.status(500).json({ error: 'Could not save this workspace change.' });
+  }
+});
+
 app.get('/api/state', requireAuth, (req, res) => res.json(state));
 app.put('/api/state', requireAuth, limited('state-write', 120, 60 * 1000), async (req, res) => {
   try {
@@ -2505,14 +2585,17 @@ app.post('/api/experiments/build', requireAuth, requireDepartmentLevel('content'
     plan.sevenDayPlan=plan.sevenDayPlan.slice(0,7).map((x,i)=>({day:i+1,task:String(x.task||'').slice(0,500),evidenceToCapture:String(x.evidenceToCapture||'').slice(0,400)}));
     if(plan.sevenDayPlan.length!==7||plan.sevenDayPlan.some(x=>!x.task)) throw new Error('Experiment planner did not return seven usable daily steps.');
     const saved={id:crypto.randomUUID(),opportunityId:opportunity.id,opportunityTitle:opportunity.title,createdAt:new Date().toISOString(),status:'Draft · validation required',plan};
-    const next=structuredClone(state);next.experiments=Array.isArray(next.experiments)?next.experiments:[];
-    next.experiments.unshift(saved);next.experiments=next.experiments.slice(0,50);
-    next.campaigns=Array.isArray(next.campaigns)?next.campaigns:[];
-    next.content=Array.isArray(next.content)?next.content:[];
-    next.campaigns.unshift({id:Date.now(),name:String(plan.campaign.name||'Validation experiment').slice(0,160),channel:String(plan.campaign.channel||'To decide').slice(0,80),goal:String(plan.campaign.goal||'Validate demand').slice(0,300),duration:'7 days',plan:String(plan.campaign.draft||'').slice(0,5000),status:'Draft · owner review required',sourceExperimentId:saved.id,created:new Date().toISOString()});
-    next.content.unshift({id:Date.now()+1,title:String(plan.content.title||'Experiment content draft').slice(0,180),type:String(plan.content.type||'Experiment draft').slice(0,80),body:String(plan.content.draft||'').slice(0,8000),status:'Draft · not published',sourceExperimentId:saved.id,created:new Date().toISOString()});
-    next.activity=[{message:'Built a seven-day validation experiment for '+opportunity.title,at:saved.createdAt},...(next.activity||[])].slice(0,40);
-    await saveState(next);await recordAIUsage(completion,'Experiment planning');
+    await saveState(current => {
+      const next=structuredClone(current);next.experiments=Array.isArray(next.experiments)?next.experiments:[];
+      next.experiments.unshift(saved);next.experiments=next.experiments.slice(0,50);
+      next.campaigns=Array.isArray(next.campaigns)?next.campaigns:[];
+      next.content=Array.isArray(next.content)?next.content:[];
+      next.campaigns.unshift({id:Date.now(),name:String(plan.campaign.name||'Validation experiment').slice(0,160),channel:String(plan.campaign.channel||'To decide').slice(0,80),goal:String(plan.campaign.goal||'Validate demand').slice(0,300),duration:'7 days',plan:String(plan.campaign.draft||'').slice(0,5000),status:'Draft · owner review required',sourceExperimentId:saved.id,created:new Date().toISOString()});
+      next.content.unshift({id:Date.now()+1,title:String(plan.content.title||'Experiment content draft').slice(0,180),type:String(plan.content.type||'Experiment draft').slice(0,80),body:String(plan.content.draft||'').slice(0,8000),status:'Draft · not published',sourceExperimentId:saved.id,created:new Date().toISOString()});
+      next.activity=[{message:'Built a seven-day validation experiment for '+opportunity.title,at:saved.createdAt},...(next.activity||[])].slice(0,40);
+      return next;
+    });
+    await recordAIUsage(completion,'Experiment planning');
     res.json({ok:true,experiment:saved,campaignCreated:true,contentCreated:true,externalActions:0});
   } catch(error){console.error('Experiment planning failed:',error.message);const timedOut=/timeout|timed out/i.test(error.message||'');res.status(timedOut?504:502).json({error:timedOut?'The AI request took too long. Try Build 7-day experiment again; no experiment or campaign was saved.':'Could not build the experiment: '+String(error.message||'Unknown error').slice(0,220)});}
 });
@@ -2674,7 +2757,11 @@ async function reserveBackgroundAgentRequest() {
   return Number(result.rows[0]?.hit_count||0)<=maxRequests;
 }
 
-async function runSpecialistAgentDraft(department, goal, trigger='manual') {
+async function runSpecialistAgentDraft(department, goal, trigger='manual', jobId=null) {
+  if (jobId !== null) {
+    const saved = state.agentRuns.find(run => run.jobId === String(jobId));
+    if (saved) return { ok: true, run: saved };
+  }
   department=String(department||'').toLowerCase();
   const spec=getAgentSpec(department);
   if(!spec) throw new Error('Unknown specialist department: '+department);
@@ -2706,17 +2793,21 @@ async function runSpecialistAgentDraft(department, goal, trigger='manual') {
   let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,'');
   const output=validateAgentOutput(JSON.parse(raw));
   const now=new Date().toISOString();
-  const run={id:crypto.randomUUID(),department,label:spec.label,goal:safeGoal,trigger,createdAt:now,status:'Draft ready · owner review required',executionMode:'internal_draft_only',evidenceSummary:{niche:evidence.niche,opportunities:evidence.opportunities.length,campaigns:evidence.campaigns.length,contentDrafts:evidence.contentDrafts.length,ledgerEntries:evidence.actualLedger.manualEntries,paidOrders:evidence.paidOrders,seoAudits:evidence.seoAudits.length,searchConsoleReports:evidence.searchConsole.length,pageSpeedReports:evidence.pageSpeed.length},output};
-  const next=structuredClone(state);
-  next.agentRuns=Array.isArray(next.agentRuns)?next.agentRuns:[];
-  next.agentRuns.unshift(run);next.agentRuns=next.agentRuns.slice(0,100);
-  if(['content','social','email','seo'].includes(department)){
-    next.content=Array.isArray(next.content)?next.content:[];
-    for(const item of output.deliverables.slice(0,5))next.content.unshift({id:crypto.randomUUID(),title:item.title,type:spec.label+' draft',body:item.body,status:'Draft · not published',sourceAgent:department,sourceAgentRunId:run.id,created:now});
-    next.content=next.content.slice(0,300);
-  }
-  next.activity=[{message:spec.label+' prepared an internal draft package for owner review ('+trigger+'); no external action taken.',at:now},...(next.activity||[])].slice(0,40);
-  await saveState(next);await recordAIUsage(completion,spec.label+' specialist run');
+  const run={id:crypto.randomUUID(),department,label:spec.label,goal:safeGoal,trigger,jobId:jobId===null?null:String(jobId),createdAt:now,status:'Draft ready · owner review required',executionMode:'internal_draft_only',evidenceSummary:{niche:evidence.niche,opportunities:evidence.opportunities.length,campaigns:evidence.campaigns.length,contentDrafts:evidence.contentDrafts.length,ledgerEntries:evidence.actualLedger.manualEntries,paidOrders:evidence.paidOrders,seoAudits:evidence.seoAudits.length,searchConsoleReports:evidence.searchConsole.length,pageSpeedReports:evidence.pageSpeed.length},output};
+  const review = scheduledContentReview(run);
+  await saveState(current => {
+    const next=structuredClone(current);
+    if (review) next.approvals.unshift(review);
+    next.agentRuns=Array.isArray(next.agentRuns)?next.agentRuns:[];
+    next.agentRuns.unshift(run);next.agentRuns=next.agentRuns.slice(0,100);
+    if(['content','social','email','seo'].includes(department)){
+      next.content=Array.isArray(next.content)?next.content:[];
+      for(const item of output.deliverables.slice(0,5))next.content.unshift({id:crypto.randomUUID(),title:item.title,type:spec.label+' draft',body:item.body,status:'Draft · not published',sourceAgent:department,sourceAgentRunId:run.id,created:now});
+    }
+    next.activity=[{message:spec.label+' prepared an internal draft package for owner review ('+trigger+'); no external action taken.',at:now},...(next.activity||[])].slice(0,40);
+    return next;
+  });
+  await recordAIUsage(completion,spec.label+' specialist run');
   return {ok:true,run};
 }
 
@@ -3639,7 +3730,7 @@ async function processDurableJobQueue() {
         let result;
         if (job.job_type === 'workspace.review') result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         else if (job.job_type === 'seo.monitoring') result = await runDueSeoMonitoring();
-        else if (job.job_type === 'department.run') result = await runSpecialistAgentDraft(job.payload?.department,job.payload?.goal,'scheduled');
+        else if (job.job_type === 'department.run') result = await runSpecialistAgentDraft(job.payload?.department,job.payload?.goal,'scheduled',job.id);
         else throw new Error('Unsupported durable job type: ' + job.job_type);
         if (result?.ok === false || result?.error) throw new Error(String(result.error || 'Background job reported an unsuccessful result.'));
         await queue.complete(job.id, result || { ok: true });
@@ -3717,17 +3808,19 @@ app.post('/api/automation/run', requireAuth, requireDepartmentLevel('leads',1), 
     const opportunity = { id, title: plan.opportunityTitle, body: plan.opportunityDescription + '\\n\\nValidation steps:\\n' + (Array.isArray(plan.validationSteps) ? plan.validationSteps.map((x, i) => (i + 1) + '. ' + x).join('\\n') : ''), status: 'Needs validation', created: now };
     const campaign = { id: id + 1, name: plan.campaignName, channel: plan.campaignChannel || 'Website / blog', goal: plan.campaignGoal || 'Validate demand', duration: plan.campaignDuration || '14 days', plan: plan.campaignPlan, status: 'Draft · not published', created: now };
     const content = { id: id + 2, title: plan.contentTitle, type: plan.contentType || 'Marketing draft', body: plan.contentDraft, status: 'Draft · not published', created: now };
-    const next = structuredClone(state);
-    next.opportunities.unshift(opportunity);
-    next.campaigns.unshift(campaign);
-    next.content.unshift(content);
-    // Creating internal drafts is non-billable and does not publish or contact anyone.
-    // Reserve the approval queue for external actions that require explicit authorization.
-    next.automationRuns = Array.isArray(next.automationRuns) ? next.automationRuns : [];
-    next.automationRuns.unshift({ id, niche, status: 'Completed · drafts created', nextStep: plan.nextStep, created: now });
-    next.automationRuns = next.automationRuns.slice(0, 50);
-    next.activity = [{ message: 'Automation run created an opportunity, campaign and content draft for review', at: now }, ...(next.activity || [])].slice(0, 40);
-    await saveState(next);
+    await saveState(current => {
+      const next = structuredClone(current);
+      next.opportunities.unshift(opportunity);
+      next.campaigns.unshift(campaign);
+      next.content.unshift(content);
+      // Creating internal drafts is non-billable and does not publish or contact anyone.
+      // Reserve the approval queue for external actions that require explicit authorization.
+      next.automationRuns = Array.isArray(next.automationRuns) ? next.automationRuns : [];
+      next.automationRuns.unshift({ id, niche, status: 'Completed · drafts created', nextStep: plan.nextStep, created: now });
+      next.automationRuns = next.automationRuns.slice(0, 50);
+      next.activity = [{ message: 'Automation run created an opportunity, campaign and content draft for review', at: now }, ...(next.activity || [])].slice(0, 40);
+      return next;
+    });
     await recordAIUsage(completion, 'Automation cycle');
      res.json({ ok: true, created: { opportunity: opportunity.title, campaign: campaign.name, content: content.title }, approvalsRequired: 0, nextStep: plan.nextStep });
   } catch (error) {

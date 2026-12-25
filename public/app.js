@@ -3,11 +3,11 @@ const KEY='autorevenue_session';let serverLogs=[];let token=sessionStorage.getIt
 function money(n){return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(n)||0)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function headers(){return {'Content-Type':'application/json','Authorization':'Bearer '+token}}
-async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...headers(),...(opts.headers||{})}}),j=await r.json().catch(()=>({}));if(r.status===401){logoutLocal();throw Error('Session expired. Sign in again.')}if(!r.ok)throw Error(j.error||('Request failed (HTTP '+r.status+' '+r.statusText+')'));return j}
+async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...headers(),...(opts.headers||{})}}),j=await r.json().catch(()=>({}));if(r.status===401){logoutLocal();throw Error('Session expired. Sign in again.')}if(!r.ok){const error=Error(j.error||('Request failed (HTTP '+r.status+' '+r.statusText+')'));error.status=r.status;throw error}return j}
 function showLogin(){$('#login-screen').classList.remove('hidden');$('#app').classList.add('hidden')}
 function showApp(){$('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden')}
 function logoutLocal(){token='';sessionStorage.removeItem(KEY);showLogin()}
-async function loadState(){state=await api('/api/state');state.settings=state.settings||{};render();await checkSystem();await verifyCheckoutReturn();await loadAgentRuns();loadAdminOverview()}
+async function loadState(){await reloadEditableState();render();await checkSystem();await verifyCheckoutReturn();await loadAgentRuns();loadAdminOverview()}
 async function verifyCheckoutReturn(){
  const url=new URL(window.location.href),checkout=url.searchParams.get('checkout');
  if(!checkout)return;
@@ -22,16 +22,53 @@ async function verifyCheckoutReturn(){
  try{
   const result=await api('/api/commerce/checkout-session?session_id='+encodeURIComponent(sessionId));
   if(result.verified){
-   state=await api('/api/state');state.settings=state.settings||{};render();
+   await reloadEditableState();render();
    out.textContent='Payment verified by Stripe. '+(result.order?.productName||'Your order')+' · '+money(result.order?.amountTotal)+' '+(result.order?.currency||'USD')+'. The order and revenue ledger are up to date.';
   }else{
    out.textContent='Stripe has not marked this checkout as paid yet ('+(result.paymentStatus||'pending')+'). No revenue or access has been granted. Refresh this page in a moment or check the webhook delivery.';
   }
  }catch(error){out.textContent='Payment verification could not be completed: '+error.message+'. No payment is assumed from the success URL alone.';}
 }
-$('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=$('#login-form'),button=form.querySelector('button[type="submit"]'),password=$('#login-password').value,error=$('#login-error');if(!password){error.textContent='Enter your admin password.';return;}button.disabled=true;button.textContent='Signing in…';error.textContent='';let phase='contacting sign-in service';try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})}),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Sign-in failed. Please try again.');if(!j.token)throw Error('The server did not return a sign-in session.');token=j.token;sessionStorage.setItem(KEY,token);phase='loading workspace';state=await api('/api/state');state.settings=state.settings||{};$('#login-password').value='';showApp();try{render();loadAdminOverview();await checkSystem();await verifyCheckoutReturn();await loadAgentChat();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch(uiError){console.error('Dashboard initialization failed:',uiError);const status=$('#system-state');if(status)status.textContent='Signed in; dashboard needs a refresh. '+(uiError.message||'UI error');} }catch(err){token='';sessionStorage.removeItem(KEY);showLogin();$('#login-password').value=password;error.textContent=phase+': '+(err.message||'Sign-in failed. Please try again.');error.classList.remove('hidden');$('#login-password').focus();}finally{button.disabled=false;button.textContent='Sign in';}});
+$('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=$('#login-form'),button=form.querySelector('button[type="submit"]'),password=$('#login-password').value,error=$('#login-error');if(!password){error.textContent='Enter your admin password.';return;}button.disabled=true;button.textContent='Signing in…';error.textContent='';let phase='contacting sign-in service';try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})}),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Sign-in failed. Please try again.');if(!j.token)throw Error('The server did not return a sign-in session.');token=j.token;sessionStorage.setItem(KEY,token);phase='loading workspace';await reloadEditableState();$('#login-password').value='';showApp();try{render();loadAdminOverview();await checkSystem();await verifyCheckoutReturn();await loadAgentChat();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch(uiError){console.error('Dashboard initialization failed:',uiError);const status=$('#system-state');if(status)status.textContent='Signed in; dashboard needs a refresh. '+(uiError.message||'UI error');} }catch(err){token='';sessionStorage.removeItem(KEY);showLogin();$('#login-password').value=password;error.textContent=phase+': '+(err.message||'Sign-in failed. Please try again.');error.classList.remove('hidden');$('#login-password').focus();}finally{button.disabled=false;button.textContent='Sign in';}});
 window.__arLoginBound=true;
-async function save(){await api('/api/state',{method:'PUT',body:JSON.stringify(state)});render()}
+const editableWorkspaceLists = ['opportunities', 'campaigns', 'content', 'revenue', 'approvals', 'golfOpportunities'];
+const savedWorkspaceSections = new Map();
+
+function rememberWorkspaceSection(key) {
+ savedWorkspaceSections.set(key, JSON.stringify(state[key] || []));
+}
+
+async function reloadEditableState() {
+ state = await api('/api/state');
+ state.settings = state.settings || {};
+ editableWorkspaceLists.forEach(rememberWorkspaceSection);
+}
+
+async function save(...sections) {
+ const activity = state.activity[0];
+ const records = sections.map(key => [key, savedWorkspaceSections.get(key), structuredClone(state[key])]);
+ try {
+  const entries = await Promise.all(records.map(async ([key, snapshot, rows]) => {
+   const bytes = new TextEncoder().encode(snapshot ?? '[]');
+   const digest = await crypto.subtle.digest('SHA-256', bytes);
+   const expected = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+   return [key, { expected, rows }];
+  }));
+  const result = await api('/api/state', { method: 'PATCH', body: JSON.stringify({ changes: Object.fromEntries(entries), activity }) });
+  for (const [key, rows] of Object.entries(result.sections)) {
+   state[key] = rows;
+   rememberWorkspaceSection(key);
+  }
+  state.activity = result.activity;
+  render();
+ } catch (error) {
+  if (error.status === 409) {
+   await reloadEditableState();
+   render();
+  }
+  throw error;
+ }
+}
 async function checkSystem(){try{const h=await fetch('/api/health').then(r=>r.json());aiPricingConfigured=Boolean(h.aiCostRatesConfigured);$('#system-state').textContent=h.aiConfigured?'AI configured':'AI setup required';$('#system-state').className='status '+(h.aiConfigured?'ok':'warn');const items=[['Admin password',h.authConfigured],['OpenAI connection',h.aiConfigured],['PostgreSQL storage',h.storageReady&&h.persistentStorage],['Stripe test key',h.stripeTestConfigured],['Stripe webhook',h.stripeWebhookConfigured],['Automatic delivery email',h.emailDeliveryConfigured]];$('#config-status').innerHTML=items.map(x=>'<div class="config"><strong>'+esc(x[0])+'</strong><small class="'+(x[1]?'ok':'warn')+'">'+(x[1]?'Configured':'Needs setup')+'</small></div>').join('')}catch{$('#system-state').textContent='Server check failed'}}
 $('#test-ai').addEventListener('click',async()=>{
  const button=$('#test-ai'),status=$('#ai-test-result');
@@ -75,7 +112,7 @@ async function loadSelfSiteExecutionStatus(){
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='self-seo-ready-refresh')loadSelfSiteExecutionStatus();});
 
-function view(name){if(name==='agents'){loadAgentWorkerStatus();loadAgentRuns();} if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Admin overview',customers:'SEO customers',leads:'Prospect Pipeline',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent runs & job queue',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Billing & checkout',settings:'Settings',logs:'Audit log'};$('#page-title').textContent=names[name]||'Admin overview';window.scrollTo({top:0})}
+function view(name){if(name==='approvals'){refreshContentReviews();} if(name==='agents'){loadAgentWorkerStatus();loadAgentRuns();} if(name==='logs'){refreshLogs();} if(name==='seo'){loadSeoArticleDrafts();loadSelfSiteExecutionStatus();loadSeoAutomationStatus();loadSeoAudits();loadSavedSeoGrowthPlan();refreshSeoApprovalQueue();loadSeoIntegrations();loadSeoReportHistory();} if(name==='client-intake'){loadClientIntakes();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Admin overview',customers:'SEO customers',leads:'Prospect Pipeline',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',agents:'Agent runs & job queue',seo:'SEO Super Agent Command Center','client-intake':'Website & SEO Client Intake',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',golf:'Golf Gear Opportunities',commerce:'Billing & checkout',settings:'Settings',logs:'Audit log'};$('#page-title').textContent=names[name]||'Admin overview';window.scrollTo({top:0})}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 function collectLogEvents(){
@@ -646,9 +683,19 @@ document.addEventListener('click',e=>{
  if(action.startsWith('commerce-checkout:')||action.startsWith('commerce-fulfill:')||action.startsWith('commerce-email-retry:'))return;
  if(button.dataset.actionRunning==='true')return;
  button.dataset.actionRunning='true';
- Promise.resolve(handleAction(action)).catch(error=>alert(error.message||'That action could not be completed.')).finally(()=>{button.dataset.actionRunning='false'});
+ Promise.resolve(handleAction(action,button)).catch(error=>alert(error.message||'That action could not be completed.')).finally(()=>{button.dataset.actionRunning='false'});
 });
-async function handleAction(action){const parts=action.split(':'),kind=parts[0],i=Number(parts[1]);
+async function handleAction(action,button){const parts=action.split(':'),kind=parts[0],i=Number(parts[1]);
+ if(kind==='delete-content'||kind==='approve-content'){
+  const draft=state.content[i];
+  if(draft)await saveContentChange(kind==='delete-content'?'delete-draft':'request-approval',button,{source:draft});
+  return;
+ }
+ if(kind==='approve'||kind==='reject'){
+  const approval=state.approvals[i];
+  if(approval)await saveContentChange(kind,button,{source:approval});
+  return;
+ }
  if(kind==='build-experiment'){
   const button=[...document.querySelectorAll('[data-action]')].find(x=>x.dataset.action===action);
   if(button){button.disabled=true;button.textContent='Building…'}
@@ -657,7 +704,16 @@ async function handleAction(action){const parts=action.split(':'),kind=parts[0],
   return;
  }
  if(kind==='view-experiment'){const item=(state.experiments||[]).find(x=>String(x.id)===parts.slice(1).join(':'));if(item){const p=item.plan||{};const lines=[p.targetCustomer,p.problem,p.offer,'Pricing hypothesis: '+p.pricingHypothesis,'Success threshold: '+p.successThreshold,'Failure / pivot: '+p.failureOrPivotThreshold,'','7-DAY PLAN',...(p.sevenDayPlan||[]).map(x=>'Day '+x.day+': '+x.task+' | Evidence: '+x.evidenceToCapture),'','COST MODEL',JSON.stringify(p.costModel||{},null,2),'','RISKS',...(p.risks||[]),'','NEXT ACTION',p.nextAction||''];alert(lines.join('\\n'));}return;}
-if(kind==='campaign-from-idea'){const idea=state.opportunities.find(x=>String(x.id)===String(parts[1]));if(idea){state.campaigns.unshift({id:Date.now(),name:'Validation: '+idea.title,channel:'Website / blog',goal:'Validate demand for '+idea.offer,duration:(idea.validationDays||14)+' days',plan:'Target customer: '+(idea.customer||'To define')+'\\nProblem: '+(idea.problem||'')+'\\nOffer: '+(idea.offer||'')+'\\nMonetization hypothesis: '+(idea.monetization||'')+'\\nValidation steps: '+(idea.validationSteps||[]).join(' | ')+'\\nMain risk: '+(idea.mainRisk||'')+'\\nAI score: '+(idea.score??'N/A')+'/100; hypothesis only.',status:'Draft · validation required',sourceOpportunityId:idea.id,created:new Date().toISOString()});view('campaigns');}} if(kind==='content-from-campaign'){const campaign=state.campaigns.find(x=>String(x.id)===String(parts[1]));if(campaign){const brief='CAMPAIGN: '+campaign.name+'\\nCHANNEL: '+(campaign.channel||'To decide')+'\\nGOAL: '+(campaign.goal||'')+'\\nAUDIENCE / OFFER / PLAN:\\n'+(campaign.plan||'')+'\\n\\nCreate useful, truthful content that supports this campaign goal. Include a clear call to action, but do not invent product claims, customer results, pricing, or guarantees. Treat this as a draft for human review.';state.content.unshift({id:Date.now(),title:'Content brief: '+campaign.name,type:'Campaign content brief',body:brief,status:'Draft',campaignId:campaign.id,created:new Date().toISOString()});addActivity('Created content brief for '+campaign.name);view('content');}} if(kind==='delete-idea')state.opportunities.splice(i,1);if(kind==='delete-content')state.content.splice(i,1);if(kind==='delete-campaign')state.campaigns.splice(i,1);if(kind==='approve-content'){const x=state.content[i];state.approvals.unshift({id:Date.now(),title:'Content: '+x.title,details:x.body,status:'Pending',created:new Date().toISOString()})}if(kind==='approve-campaign'){const x=state.campaigns[i];state.approvals.unshift({id:Date.now(),title:'Campaign: '+x.name,details:x.plan,status:'Pending',created:new Date().toISOString()})}if(kind==='approve'||kind==='reject'){state.approvals[i].status=kind==='approve'?'Approved':'Rejected';state.approvals[i].decidedAt=new Date().toISOString()}if(kind==='golf-delete'){state.golfOpportunities.splice(i,1)}if(kind==='golf-applied'){state.golfOpportunities[i].status='Application prepared / submitted manually';state.golfOpportunities[i].updatedAt=new Date().toISOString()}addActivity(kind.replaceAll('-',' ')+' updated');try{await save()}catch(e){alert(e.message)}}
+if(kind==='campaign-from-idea'){const idea=state.opportunities.find(x=>String(x.id)===String(parts[1]));if(idea){state.campaigns.unshift({id:Date.now(),name:'Validation: '+idea.title,channel:'Website / blog',goal:'Validate demand for '+idea.offer,duration:(idea.validationDays||14)+' days',plan:'Target customer: '+(idea.customer||'To define')+'\\nProblem: '+(idea.problem||'')+'\\nOffer: '+(idea.offer||'')+'\\nMonetization hypothesis: '+(idea.monetization||'')+'\\nValidation steps: '+(idea.validationSteps||[]).join(' | ')+'\\nMain risk: '+(idea.mainRisk||'')+'\\nAI score: '+(idea.score??'N/A')+'/100; hypothesis only.',status:'Draft · validation required',sourceOpportunityId:idea.id,created:new Date().toISOString()});view('campaigns');}} if(kind==='content-from-campaign'){const campaign=state.campaigns.find(x=>String(x.id)===String(parts[1]));if(campaign){const brief='CAMPAIGN: '+campaign.name+'\\nCHANNEL: '+(campaign.channel||'To decide')+'\\nGOAL: '+(campaign.goal||'')+'\\nAUDIENCE / OFFER / PLAN:\\n'+(campaign.plan||'')+'\\n\\nCreate useful, truthful content that supports this campaign goal. Include a clear call to action, but do not invent product claims, customer results, pricing, or guarantees. Treat this as a draft for human review.';state.content.unshift({id:Date.now(),title:'Content brief: '+campaign.name,type:'Campaign content brief',body:brief,status:'Draft',campaignId:campaign.id,created:new Date().toISOString()});addActivity('Created content brief for '+campaign.name);view('content');}} if(kind==='delete-idea')state.opportunities.splice(i,1);if(kind==='delete-campaign')state.campaigns.splice(i,1);if(kind==='approve-campaign'){const x=state.campaigns[i];state.approvals.unshift({id:Date.now(),title:'Campaign: '+x.name,details:x.plan,status:'Pending',created:new Date().toISOString()})}if(kind==='golf-delete'){state.golfOpportunities.splice(i,1)}if(kind==='golf-applied'){state.golfOpportunities[i].status='Application prepared / submitted manually';state.golfOpportunities[i].updatedAt=new Date().toISOString()}const section = {
+ 'campaign-from-idea': 'campaigns',
+ 'content-from-campaign': 'content',
+ 'delete-idea': 'opportunities',
+ 'delete-campaign': 'campaigns',
+ 'approve-campaign': 'approvals',
+ 'golf-delete': 'golfOpportunities',
+ 'golf-applied': 'golfOpportunities'
+}[kind];
+if(section){addActivity(kind.replaceAll('-',' ')+' updated');try{await save(section)}catch(e){alert(e.message)}}}
 
 function renderAgentSnapshot(snapshot,lastRun){
  const counts=snapshot?.counts||{},tasks=Array.isArray(snapshot?.tasks)?snapshot.tasks:[];
@@ -790,15 +846,109 @@ $('#generate-ideas').onclick=async()=>{
  }catch(e){target.textContent=e.message}
  finally{button.disabled=false;button.textContent='Generate shortlist'}
 };
-$('#generate-asset').onclick=async()=>{const prompt='Create a ready-to-edit '+$('#asset-type').value+'. Topic: '+$('#asset-prompt').value+'. Audience/niche: '+($('#asset-niche').value||state.settings.niche)+'. Include a clear value proposition and ethical call to action. Avoid unsupported claims.';generatedAsset=await generate('content asset',prompt,$('#asset-niche').value,$('#asset-result'));if(generatedAsset){$('#save-asset').classList.remove('hidden');$('#send-approval').classList.remove('hidden')}};
-$('#save-asset').onclick=async()=>{state.content.unshift({id:Date.now(),title:$('#asset-prompt').value||$('#asset-type').value,type:$('#asset-type').value,body:generatedAsset,status:'Draft',created:new Date().toISOString()});addActivity('Saved a content draft');await save();$('#save-asset').classList.add('hidden');$('#send-approval').classList.add('hidden')};
-$('#send-approval').onclick=async()=>{state.approvals.unshift({id:Date.now(),title:'Content review: '+($('#asset-prompt').value||$('#asset-type').value),details:generatedAsset,status:'Pending',created:new Date().toISOString()});addActivity('Submitted content for approval');await save();$('#send-approval').classList.add('hidden')};
-$('#golf-list').addEventListener('change',async e=>{const select=e.target.closest('[data-golf-status]');if(!select)return;const item=(state.golfOpportunities||[]).find(x=>String(x.id)===String(select.dataset.golfStatus));if(!item)return;item.status=select.value;item.updatedAt=new Date().toISOString();addActivity('Updated golf opportunity status: '+item.brand+' · '+item.status);try{await save()}catch(err){alert(err.message)}});
+let reviewChanges = 0;
+async function refreshContentReviews() {
+ const revision = reviewChanges;
+ try {
+  const data = await api('/api/admin/content/reviews');
+  if (revision !== reviewChanges) return;
+  state.approvals = data.approvals;
+  rememberWorkspaceSection('approvals');
+  render();
+ } catch (error) {
+  $('#approval-action-status').textContent = error.message;
+ }
+}
+
+const contentRequestIds = new WeakMap();
+
+async function saveContentChange(action, button, { source, draft } = {}) {
+ const decision = action === 'approve' || action === 'reject';
+ const status = $(decision ? '#approval-action-status' : '#content-action-status');
+ const payload = { action };
+ if (source) payload.target = source.id == null ? { legacy: source } : { id: source.id };
+ if (draft) payload.draft = draft;
+ if (action === 'save-draft' || action === 'request-approval') {
+  if (!contentRequestIds.has(button)) contentRequestIds.set(button, crypto.randomUUID());
+  payload.requestId = contentRequestIds.get(button);
+ }
+
+ button.disabled = true;
+ status.textContent = 'Saving…';
+ try {
+  const result = await api('/api/admin/content/actions', { method: 'POST', body: JSON.stringify(payload) });
+  if (action === 'delete-draft') {
+   state.content = state.content.filter(item => source.id == null ? item !== source : String(item.id) !== String(source.id));
+  } else if (decision) {
+   state.approvals = state.approvals.map(item => (source.id == null ? item === source : String(item.id) === String(source.id)) ? result.record : item);
+  } else {
+   const list = action === 'save-draft' ? state.content : state.approvals;
+   if (!list.some(record => record.id === result.record.id)) list.unshift(result.record);
+  }
+  const collection = action === 'delete-draft' || action === 'save-draft' ? 'content' : 'approvals';
+  if (collection === 'approvals') reviewChanges++;
+  rememberWorkspaceSection(collection);
+  if (result.activity) state.activity = [result.activity, ...state.activity].slice(0, 100);
+  render();
+  contentRequestIds.delete(button);
+  status.textContent = result.activity?.message || 'Change already saved.';
+  return true;
+ } catch (error) {
+  status.textContent = error.message || 'Could not save this change. Try again.';
+  status.scrollIntoView({ block: 'nearest' });
+  return false;
+ } finally {
+  button.disabled = false;
+ }
+}
+
+function currentContentDraft() {
+ const type = $('#asset-type').value;
+ return { title: $('#asset-prompt').value || type, type, body: generatedAsset };
+}
+
+$('#generate-asset').onclick = async () => {
+ const generateButton = $('#generate-asset');
+ const saveButton = $('#save-asset');
+ const approvalButton = $('#send-approval');
+ const prompt = 'Create a ready-to-edit ' + $('#asset-type').value + '. Topic: ' + $('#asset-prompt').value +
+  '. Audience/niche: ' + ($('#asset-niche').value || state.settings.niche) +
+  '. Include a clear value proposition and ethical call to action. Avoid unsupported claims.';
+ generateButton.disabled = true;
+ saveButton.classList.add('hidden');
+ approvalButton.classList.add('hidden');
+ $('#content-action-status').textContent = '';
+ try {
+  generatedAsset = await generate('content asset', prompt, $('#asset-niche').value, $('#asset-result'));
+  if (generatedAsset) {
+   contentRequestIds.delete(saveButton);
+   contentRequestIds.delete(approvalButton);
+   saveButton.classList.remove('hidden');
+   approvalButton.classList.remove('hidden');
+  }
+ } finally {
+  generateButton.disabled = false;
+ }
+};
+$('#save-asset').onclick = async event => {
+ if (await saveContentChange('save-draft', event.currentTarget, { draft: currentContentDraft() })) {
+  $('#save-asset').classList.add('hidden');
+  $('#send-approval').classList.add('hidden');
+ }
+};
+$('#send-approval').onclick = async event => {
+ if (await saveContentChange('request-approval', event.currentTarget, { draft: currentContentDraft() })) {
+  $('#send-approval').classList.add('hidden');
+ }
+};
+$('#golf-list').addEventListener('change',async e=>{const select=e.target.closest('[data-golf-status]');if(!select)return;const item=(state.golfOpportunities||[]).find(x=>String(x.id)===String(select.dataset.golfStatus));if(!item)return;item.status=select.value;item.updatedAt=new Date().toISOString();addActivity('Updated golf opportunity status: '+item.brand+' · '+item.status);try{await save('golfOpportunities')}catch(err){alert(err.message)}});
 $('#golf-add').onclick=async()=>{
  const brand=$('#golf-brand').value.trim(),equipment=$('#golf-equipment').value.trim();if(!brand)return alert('Enter a brand or opportunity name.');
  state.golfOpportunities=Array.isArray(state.golfOpportunities)?state.golfOpportunities:[];
  state.golfOpportunities.unshift({id:Date.now(),brand,type:$('#golf-type').value,equipment,url:$('#golf-url').value.trim(),sourceUrl:$('#golf-source').value.trim(),benefit:$('#golf-benefit').value.trim(),deadline:$('#golf-deadline').value||'',nextFollowUp:$('#golf-followup').value||'',notes:$('#golf-notes').value.trim(),verificationStatus:'Unverified — confirm on official program page',status:'To research',created:new Date().toISOString()});
- addActivity('Saved golf gear opportunity: '+brand);await save();['golf-brand','golf-equipment','golf-url','golf-source','golf-benefit','golf-deadline','golf-followup','golf-notes'].forEach(id=>$('#'+id).value='');
+ addActivity('Saved golf gear opportunity: '+brand);
+ try{await save('golfOpportunities')}catch(error){alert(error.message);return}
+ ['golf-brand','golf-equipment','golf-url','golf-source','golf-benefit','golf-deadline','golf-followup','golf-notes'].forEach(id=>$('#'+id).value='');
 };
 $('#golf-generate').onclick=async()=>{
  const brand=$('#golf-brand').value.trim()||'the selected golf equipment program',equipment=$('#golf-equipment').value.trim()||'golf equipment';
@@ -807,7 +957,9 @@ $('#golf-generate').onclick=async()=>{
 };
 $('#golf-save-pitch').onclick=async()=>{
  state.content.unshift({id:Date.now(),title:'Golf equipment application pitch',type:'Application draft',body:generatedGolfPitch,status:'Draft · not submitted',created:new Date().toISOString()});
- addActivity('Saved golf equipment application draft');await save();$('#golf-save-pitch').classList.add('hidden');
+ addActivity('Saved golf equipment application draft');
+ try{await save('content')}catch(error){alert(error.message);return}
+ $('#golf-save-pitch').classList.add('hidden');
 };
 $('#save-campaign-metrics').onclick=async()=>{
  const id=$('#metric-campaign').value,c=state.campaigns.find(x=>String(x.id)===String(id));
@@ -819,7 +971,7 @@ $('#save-campaign-metrics').onclick=async()=>{
  if(metric.leads>metric.clicks&&metric.clicks>0)return alert('Leads cannot exceed clicks in one reporting snapshot.');
  if(metric.conversions>metric.clicks&&metric.clicks>0)return alert('Conversions cannot exceed clicks in one reporting snapshot.');
  c.metrics=Array.isArray(c.metrics)?c.metrics:[];c.metrics.push(metric);addActivity('Recorded campaign performance for '+c.name);
- try{await save();['impressions','clicks','leads','conversions','spend','revenue','notes'].forEach(k=>$('#metric-'+k).value='');}catch(e){alert(e.message)}
+ try{await save('campaigns');['impressions','clicks','leads','conversions','spend','revenue','notes'].forEach(k=>$('#metric-'+k).value='');}catch(e){alert(e.message)}
 };
 $('#metric-campaign').addEventListener('change',()=>render());
 
@@ -874,8 +1026,8 @@ $('#run-optimization').addEventListener('click',async()=>{
  finally{button.disabled=false;button.textContent='Analyze revenue and recommend next steps'}
 });
 
-$('#add-campaign').onclick=async()=>{const name=$('#campaign-name').value.trim();if(!name)return alert('Enter a campaign name.');state.campaigns.unshift({id:Date.now(),name,channel:$('#campaign-channel').value,goal:$('#campaign-goal').value,duration:$('#campaign-duration').value,plan:$('#campaign-plan').value,status:'Planned',created:new Date().toISOString()});addActivity('Created campaign plan: '+name);await save();$('#campaign-name').value='';$('#campaign-goal').value='';$('#campaign-plan').value=''};
-$('#add-entry').onclick=async()=>{const amount=Number($('#entry-amount').value);if(!Number.isFinite(amount)||amount<=0)return alert('Enter an amount greater than zero.');state.revenue.push({id:Date.now(),type:$('#entry-type').value,amount,source:$('#entry-source').value||'Unspecified',date:$('#entry-date').value||new Date().toISOString().slice(0,10)});addActivity('Recorded '+$('#entry-type').value.toLowerCase()+' of '+money(amount));await save();$('#entry-amount').value='';$('#entry-source').value=''};
+$('#add-campaign').onclick=async()=>{const name=$('#campaign-name').value.trim();if(!name)return alert('Enter a campaign name.');state.campaigns.unshift({id:Date.now(),name,channel:$('#campaign-channel').value,goal:$('#campaign-goal').value,duration:$('#campaign-duration').value,plan:$('#campaign-plan').value,status:'Planned',created:new Date().toISOString()});addActivity('Created campaign plan: '+name);try{await save('campaigns')}catch(error){alert(error.message);return}$('#campaign-name').value='';$('#campaign-goal').value='';$('#campaign-plan').value=''};
+$('#add-entry').onclick=async()=>{const amount=Number($('#entry-amount').value);if(!Number.isFinite(amount)||amount<=0)return alert('Enter an amount greater than zero.');state.revenue.push({id:Date.now(),type:$('#entry-type').value,amount,source:$('#entry-source').value||'Unspecified',date:$('#entry-date').value||new Date().toISOString().slice(0,10)});addActivity('Recorded '+$('#entry-type').value.toLowerCase()+' of '+money(amount));try{await save('revenue')}catch(error){alert(error.message);return}$('#entry-amount').value='';$('#entry-source').value=''};
 $('#save-settings').onclick=async()=>{const button=$('#save-settings'),status=$('#automation-status');button.disabled=true;button.textContent='Saving…';status.textContent='Saving your settings to the server…';status.className='muted';try{state.settings={...state.settings,automation:{masterEnabled:$('#automation-master').checked,departments:Object.fromEntries([...$$('.automation-level')].map(select=>[select.dataset.department,Number(select.value)])),seoFunctions:Object.fromEntries([...$$('.seo-function-level')].map(select=>[select.dataset.seoFunction,Number(select.value)]))},niche:$('#setting-niche').value,monthlyGoal:Number($('#setting-goal').value)||0,autonomy:$('#setting-autonomy').value,strategies:[...$$('.strategy:checked')].map(x=>x.value)};await api('/api/settings',{method:'PUT',body:JSON.stringify(state.settings)});status.textContent='Saved successfully. Your settings are stored.';status.className='ok'}catch(error){status.textContent='Save failed: '+(error.message||'Unknown error')+'. Your changes may not have been saved.';status.className='warn'}finally{button.disabled=false;button.textContent='Save settings'}};
 async function start(){if(!token){showLogin();return}try{showApp();await loadState();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch{showLogin()}}start();
 
