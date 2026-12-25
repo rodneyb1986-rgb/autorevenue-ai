@@ -83,3 +83,77 @@ test('serializes auto-run result arrays as valid JSONB parameter strings',()=>{
  assert.deepEqual(JSON.parse(serialized),results);
  assert.equal(serialized.startsWith('['),true);
 });
+
+test('publisher validates each real public page template', () => {
+ const fs = require('node:fs');
+ const path = require('node:path');
+ assert.equal(TARGETS.find(x => x.url === 'https://autorevenueai.com/').path, 'public/marketing.html');
+ assert.equal(TARGETS.some(x => x.path === 'public/index.html'), false);
+ for (const target of TARGETS) {
+  const source = fs.readFileSync(path.join(__dirname, '..', target.path), 'utf8');
+  const updated = patchPage(source, pageUpdate);
+  assert.match(updated, /id="auto-seo-content-heading"/, target.path);
+ }
+});
+
+function mockPublisher({ brokenPath, branchAdvanced = false } = {}) {
+ const { readFileSync } = require('node:fs');
+ const path = require('node:path');
+ const state = { calls: [], aiCalls: 0, sql: [] };
+ const json = (value, status = 200) => ({ ok:status === 200, status, json:async () => value });
+ const db = { async query(sql) { state.sql.push(sql); return { rows: [] }; } };
+ const client = { chat: { completions: { async create() {
+  state.aiCalls++;
+  return { choices: [{ message: { content: JSON.stringify(pageUpdate) } }] };
+ } } } };
+ const fetchImpl = async (raw, options = {}) => {
+  const url = new URL(raw);
+  state.calls.push({ path: url.pathname, ref: url.searchParams.get('ref'), method: options.method, body: options.body });
+  const suffix = url.pathname.split('/autorevenue-ai/')[1];
+  if (suffix === 'git/ref/heads/main') return json({ object: { sha:'source-sha' } });
+  if (suffix.startsWith('contents/')) {
+   const file = suffix.slice('contents/'.length);
+   let html = readFileSync(path.join(__dirname, '..', file), 'utf8');
+   if (file === brokenPath) html = html.replace('<!-- AUTO-SEO-CONTENT:END -->', '');
+   return json({ content: Buffer.from(html).toString('base64'), sha:'file-sha' });
+  }
+  if (suffix === 'git/commits/source-sha') return json({ tree:{ sha:'source-tree' } });
+  if (suffix === 'git/trees') return json({ sha:'new-tree' });
+  if (suffix === 'git/commits') return json({ sha:'new-commit' });
+  if (suffix === 'git/refs/heads/main') return branchAdvanced ? json({}, 422) : json({ object:{ sha:'new-commit' } });
+  throw new Error('Unexpected GitHub request: ' + suffix);
+ };
+ return { state, db, client, fetchImpl, env: { ...valid, OPENAI_MODEL:'offline-test' } };
+}
+
+test('invalid templates stop the entire job before model calls or writes to GitHub', async () => {
+ const { runAutoSeoMetadataCycle } = require('../lib/seo-auto-publisher');
+ const { state, ...args } = mockPublisher({ brokenPath: 'public/seo-services.html' });
+ await assert.rejects(runAutoSeoMetadataCycle(args), /public\/seo-services\.html: Expected exactly one automatic SEO content region/);
+ assert.equal(state.aiCalls, 0);
+ assert.equal(state.calls.some(x => x.method === 'POST' || x.method === 'PATCH'), false);
+ assert.equal(state.sql.some(sql => sql.includes("SET status='failed'")), true);
+});
+
+test('reads each template once from the commit used as the non-forced publish parent', async () => {
+ const { runAutoSeoMetadataCycle } = require('../lib/seo-auto-publisher');
+ const { state, ...args } = mockPublisher();
+ const outcome = await runAutoSeoMetadataCycle(args);
+ assert.equal(outcome.ok, true);
+ const reads = state.calls.filter(x => x.path.includes('/contents/'));
+ assert.equal(reads.length, TARGETS.length);
+ assert.ok(reads.every(x => x.ref === 'source-sha'));
+ assert.equal(new Set(reads.map(x => x.path)).size, TARGETS.length);
+ const commit = state.calls.find(x => x.path.endsWith('/git/commits') && x.method === 'POST');
+ assert.deepEqual(JSON.parse(commit.body).parents, ['source-sha']);
+ const update = state.calls.find(x => x.method === 'PATCH');
+ assert.deepEqual(JSON.parse(update.body), { sha:'new-commit', force:false });
+});
+
+test('records a failure when GitHub rejects publication after the branch advances', async () => {
+ const { runAutoSeoMetadataCycle } = require('../lib/seo-auto-publisher');
+ const { state, ...args } = mockPublisher({ branchAdvanced: true });
+ await assert.rejects(runAutoSeoMetadataCycle(args), /GitHub batch publish request failed with status 422/);
+ assert.equal(state.calls.filter(x => x.method === 'PATCH').length, 1);
+ assert.equal(state.sql.some(sql => sql.includes("SET status='committed'")), false);
+});
