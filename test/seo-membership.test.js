@@ -72,3 +72,66 @@ test('live Stripe checks accept the production service ID even after a rename an
  assert.equal(verify('srv-dcf0n66tlv9c73c0hovg')('sk_live_fixture','live'),false);
  assert.equal(verify('srv-dbuhog4ipgvc738vd7dg')('sk_test_fixture','live'),false);
 });
+const validCoupon={id:m.foundingCoupon,livemode:true,valid:true,currency:'usd',amount_off:20700,
+ duration:'repeating',duration_in_months:3,max_redemptions:5,times_redeemed:0};
+test('founding price requires explicit initial and renewal terms',()=>{
+ const terms={offer:'founding',confirmMonthlyUsd:249,confirmRenewalUsd:456,confirmDiscountMonths:3};
+ assert.equal(m.confirmedOffer(terms),'founding');
+ for(const key of ['confirmMonthlyUsd','confirmRenewalUsd','confirmDiscountMonths']){
+   assert.equal(m.confirmedOffer({...terms,[key]:undefined}),null);
+ }
+ assert.equal(m.confirmedOffer({offer:'standard',confirmMonthlyUsd:456}),'standard');
+ assert.equal(m.confirmedOffer({offer:'founding',confirmMonthlyUsd:456}),null);
+ assert.equal(m.confirmedOffer({confirmMonthlyUsd:249}),null);
+});
+test('coupon configuration rejects unavailable, altered, and wrong-mode discounts',()=>{
+ assert.equal(m.validateFoundingCoupon(validCoupon,true),true);
+ for(const changes of [{times_redeemed:5},{duration_in_months:1},{amount_off:1},{max_redemptions:6},
+  {valid:false},{currency:'eur'},{livemode:false},{duration:'forever'},{times_redeemed:undefined}]){
+  assert.equal(m.validateFoundingCoupon({...validCoupon,...changes},true),false);
+ }
+});
+function upgradeFixture(row={},coupon=validCoupon){
+ const actions=[],session={id:'cs',status:'open',url:'https://example.invalid/checkout',amount_total:24900,currency:'usd'};
+ const db={query:async(sql,args)=>{if(sql.startsWith('SELECT'))return {rows:[{email,customer:'cus',...row}]};if(sql.startsWith('UPDATE'))actions.push(['update',args]);return{rows:[]};},release(){}};
+ const pool={connect:async()=>db};
+ const stripe={coupons:{retrieve:async()=>coupon},checkout:{sessions:{
+  create:async(data,options)=>{actions.push(['create',data,options]);return session;},
+  retrieve:async id=>({id,status:'open',currency:'usd',amount_total:45600,url:'https://example.invalid/old'}),
+  expire:async id=>{actions.push(['expire',id]);}
+ }}};
+ return {pool,stripe,actions,session};
+}
+test('discount keeps the reviewed base rate and explicit discounted total',async()=>{
+ const {pool,stripe,actions}=upgradeFixture();
+ assert.equal(await m.upgrade(pool,stripe,email,'https://example.invalid',true,'founding'),'https://example.invalid/checkout');
+ const payload=actions[0][1];
+ assert.deepEqual(payload.discounts,[{coupon:m.foundingCoupon}]);
+ assert.equal(payload.line_items[0].price,'price_1UpkHrBbyusbiQSexnDbU57J');
+ assert.equal(payload.subscription_data.metadata.offer,'founding');
+ assert.equal(actions[1][0],'update');
+});
+test('discount sold out or returning subscriber does not start any checkout',async()=>{
+ for(const [row,coupon] of [[{}, {...validCoupon,times_redeemed:5}],[{subscription:'sub_old',status:'canceled'},validCoupon]]){
+   const {pool,stripe,actions}=upgradeFixture(row,coupon);
+   await assert.rejects(m.upgrade(pool,stripe,email,'https://example.invalid',true,'founding'),m.OfferUnavailable);
+   assert.equal(actions.length,0);
+ }
+});
+test('never redirects to a full-price checkout on a founding confirmation',async()=>{
+ const {pool,stripe,actions,session}=upgradeFixture();
+ session.amount_total=45600;
+ await assert.rejects(m.upgrade(pool,stripe,email,'https://example.invalid',true,'founding'),m.OfferUnavailable);
+ assert.deepEqual(actions.map(a=>a[0]),['create','expire']);
+});
+test('switching offers expires a previous incompatible session before checkout',async()=>{
+ const {pool,stripe,actions}=upgradeFixture({checkout:'cs_previous'});
+ await m.upgrade(pool,stripe,email,'https://example.invalid',true,'founding');
+ assert.deepEqual(actions.map(a=>a[0]),['expire','create','update']);
+});
+test('retry returns only a session with the same offer and amount',async()=>{
+ const {pool,stripe,actions}=upgradeFixture({checkout:'cs_previous'});
+ stripe.checkout.sessions.retrieve=async()=>({id:'cs_previous',status:'open',currency:'usd',amount_total:24900,metadata:{offer:'founding'},url:'https://example.invalid/retry'});
+ assert.equal(await m.upgrade(pool,stripe,email,'https://example.invalid',true,'founding'),'https://example.invalid/retry');
+ assert.equal(actions.length,0);
+});

@@ -28,10 +28,12 @@ test('SEO Super Agent registration, background audit, report isolation and expir
       price:{currency:'usd',unit_amount:45600,recurring:{interval:'month',interval_count:1}}}]}};
   sdk.subscriptions.retrieve=async id=>{assert.equal(id,subscription.id);return subscription;};
   sdk.customers.create=async()=>({id:subscription.customer});
+  sdk.coupons.retrieve=async id=>({id,livemode:false,valid:true,currency:'usd',amount_off:20700,duration:'repeating',duration_in_months:3,max_redemptions:5,times_redeemed:0});
   sdk.checkout.sessions.create=async data=>{
     assert.equal(data.customer,subscription.customer);
     assert.equal(data.subscription_data.metadata.customerEmail,subscription.metadata.customerEmail);
-    return {id:'cs_fixture',url:'https://example.invalid/checkout'};
+    assert.deepEqual(data.discounts,[{coupon:m.foundingCoupon}]);
+    return {id:'cs_fixture',status:'open',currency:'usd',amount_total:24900,url:'https://example.invalid/checkout'};
   };
   require.cache[require.resolve('stripe')].exports=class {constructor(){return sdk;}};
   Object.assign(process.env,{STRIPE_MODE:'test',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:signingSecret});
@@ -106,7 +108,8 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
   assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,2);
-  const upgrade=await call('upgrade',again,{confirmMonthlyUsd:456});
+  await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249},409);
+  const upgrade=await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249,confirmRenewalUsd:456,confirmDiscountMonths:3});
   assert.equal(upgrade.url,'https://example.invalid/checkout');
   assert.equal((await call('account',again)).access,'inactive');
   async function webhook(id,type,secret=signingSecret){

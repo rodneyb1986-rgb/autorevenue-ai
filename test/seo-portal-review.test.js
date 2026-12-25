@@ -64,3 +64,29 @@ for(const seoAccess of [true,false]){
   assert.equal(fields['legacy-history'].hidden,!seoAccess);
  });
 }
+
+test('service checkout has a status region and closes the form before the FAQ',()=>{
+ const html=script('seo-services.html');
+ const form=html.match(/<form id="order-form"[^]*?<\/form>/)[0];
+ assert.match(form,/<div id="status"[^>]*role="status"/);
+ assert.doesNotMatch(form,/<section class="faq"/);
+});
+test('monitoring preserves the selected project and ignores stale requests',async()=>{
+ const source=script('customer-portal.js');
+ const fn=source.slice(source.indexOf('let monitoringRequest=0;'),source.indexOf("$('seo-monitor-project').addEventListener"));
+ const project=id=>({dataset:{project:id},querySelector:()=>({textContent:id})});
+ const select={value:'second',set innerHTML(v){this.value='first';}};
+ const fields={'seo-monitor-project':select,'seo-projects':{querySelectorAll:()=>[project('first'),project('second')]},
+ 'seo-monitor-save':{},'seo-monitor-enabled':{},'seo-monitor-frequency':{}};
+ const requests=[], resolvers=[];
+ const run=vm.runInNewContext(fn+'\nloadMonitoringSettings',{ $:id=>fields[id],escapeHtml:v=>v,
+  api:url=>{requests.push(url);return new Promise(resolve=>resolvers.push(resolve));},showMessage(){},encodeURIComponent,Date });
+ const old=run();
+ assert.equal(select.value,'second');assert.equal(fields['seo-monitor-save'].disabled,true);
+ select.value='first';const fresh=run();
+ resolvers[1]({schedule:{enabled:true,frequency_days:14}});await fresh;
+ resolvers[0]({schedule:{enabled:false,frequency_days:7}});await old;
+ assert.deepEqual(requests,['/api/customer/seo/projects/second/monitoring','/api/customer/seo/projects/first/monitoring']);
+ assert.equal(fields['seo-monitor-enabled'].checked,true);assert.equal(fields['seo-monitor-frequency'].value,'14');
+ assert.equal(fields['seo-monitor-save'].disabled,false);
+});
