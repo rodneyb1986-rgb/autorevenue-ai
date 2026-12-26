@@ -13,12 +13,33 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await client.query('SET search_path TO pg_temp, pg_catalog');
   await client.query(m.schema.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   // Use the same DDL as startup in a session with no access via search_path to app tables.
-  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits|seo_monitoring|jobs) .*?)["']\);/g)){
+  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|state|sessions|ai_budget_daily|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits|seo_monitoring|jobs) .*?)["']\);/g)){
     await client.query(ddl.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   }
   const db={query:client.query.bind(client),connect:async()=>({...db,release(){}})};
   Object.assign(process.env,{PORT:'0',APP_BASE_URL:'https://example.invalid',RESEND_API_KEY:'fake',EMAIL_FROM:'test@example.invalid',GOOGLE_PAGESPEED_API_KEY:''});
-  require('../lib/seo-crawler').crawlWebsite=async website=>({website,score:87});
+  const audit={id:'fixture-audit',score:87,startedAt:new Date().toISOString(),pagesCrawled:15,
+    pages:Array.from({length:15},(_,i)=>({url:'https://example.org/product/'+i,title:'Long "product" text '.repeat(170),
+      issues:Array.from({length:12},()=>({severity:'High',code:'fixture',message:'Description "issue" '.repeat(170)}))})),
+    issues:Array.from({length:45},()=>({severity:'High',code:'fixture',message:'Description "issue" '.repeat(170)}))};
+  require('../lib/seo-crawler').crawlWebsite=async website=>({...audit,website,target:website});
+  Object.assign(process.env,{OPENAI_API_KEY:'fixture',OPENAI_MODEL:'fixture',AI_DAILY_BUDGET_USD:'1',
+    OPENAI_INPUT_USD_PER_1M:'2',OPENAI_OUTPUT_USD_PER_1M:'8',AI_MAX_INPUT_CHARS:'10000',AI_MAX_OUTPUT_TOKENS:'4500',
+    ADMIN_PASSWORD:'fixture-admin'});
+  const growthRequests=[];
+  require('openai');
+  require.cache[require.resolve('openai')].exports=class {
+    constructor(){
+      this.chat={completions:{create:async req=>{
+        growthRequests.push(req);
+        assert.ok(JSON.stringify(req.messages).length<=10000);
+        if(growthRequests.length===1)return {choices:[{finish_reason:'length',message:{content:'{'}}]};
+        const plan={executiveSummary:'Fixture SEO plan',dataGaps:[],actions:[{title:'Review title',steps:['Confirm page title'],affectedUrls:[audit.pages[0].url]}]};
+        const fenced=String.fromCharCode(96).repeat(3);
+        return {choices:[{finish_reason:'stop',message:{content:fenced+'json\n'+JSON.stringify(plan)+'\n'+fenced}}]};
+      }}};
+    }
+  };
   const Stripe=require('stripe');
   const signingSecret=require('node:crypto').randomUUID();
   const sdk=new Stripe('sk_test_fixture');
@@ -74,6 +95,18 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await call('seo/hayspear/products',a,undefined,403);
   const {project}=await call('seo/projects',a,{name:'QA',website:'https://example.org'},201);
   const path='seo/projects/'+project.id;
+  async function adminCall(endpoint,body,token) {
+    const response=await fetch(origin+'/api/'+endpoint,{method:'POST',
+      headers:{'Content-Type':'application/json',Authorization:token?'Bearer '+token:''},body:JSON.stringify(body)});
+    const payload=await response.json();
+    assert.equal(response.status,200,payload.error);
+    return payload;
+  }
+  const admin=await adminCall('login',{password:'fixture-admin'});
+  const adminAudit=await adminCall('seo/audit',{url:'https://example.org'},admin.token);
+  const adminPlan=await adminCall('seo/agent/build-growth-plan',{auditId:adminAudit.audit.id},admin.token);
+  assert.equal(adminPlan.report.actions[0].affectedUrls[0],audit.pages[0].url);
+  assert.equal(growthRequests.length,2);
   const {jobId}=await call(path+'/audit-jobs',a,{},202);
   let job;
   for(let i=0;i<100;i++){
@@ -83,6 +116,12 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   }
   assert.equal(job.status,'completed',job.error||job.status);
   assert.equal((await call(path+'/reports',a)).reports[0].payload.score,87);
+  const customerPlan=await call(path+'/growth-plan',a,{},201);
+  assert.equal(customerPlan.report.actions[0].affectedUrls[0],audit.pages[0].url);
+  assert.equal(customerPlan.report.actions[0].approvalRequired,true);
+  assert.equal((await call(path+'/growth-plan',a,{})).existing,true);
+  await call(path+'/growth-plan',b,{},404);
+  assert.equal(growthRequests.length,3);
   await client.query(`INSERT INTO autorevenue_ai_seo_monitoring(project_id,customer_id,enabled,next_run_at)
     SELECT id,customer_id,true,now() FROM autorevenue_ai_seo_projects WHERE id=$1`,[project.id]);
   await client.query("INSERT INTO autorevenue_ai_jobs(job_type,status) VALUES ('seo.monitoring','queued')");
@@ -107,7 +146,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal((await call('account',again)).access,'inactive');
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
-  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,2);
+  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,3);
   await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249},409);
   const upgrade=await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249,confirmRenewalUsd:456,confirmDiscountMonths:3});
   assert.equal(upgrade.url,'https://example.invalid/checkout');

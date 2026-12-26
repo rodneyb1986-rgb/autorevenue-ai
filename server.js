@@ -13,7 +13,7 @@ const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode
 
 const membership=require('./lib/seo-membership');
 const {getSeoTier}=require('./lib/seo-tiers');
-const {compactGrowthEvidence}=require('./lib/seo-growth-evidence');
+const { buildGrowthPlanMessages } = require('./lib/seo-growth-evidence');
 const {validateHayspearManagerUrl,hayspearSandboxPublishGate}=require('./lib/hayspear-seo-guard');
 const {seoPermission}=require('./lib/seo-automation');
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
@@ -186,6 +186,9 @@ const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletio
 const { enqueueEvidence, targetTask } = require('./lib/evidence-worker');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
 const { validateAgentPlan } = require('./lib/agent-plan');
+function getAiMaxInputChars() {
+  return Number(process.env.AI_MAX_INPUT_CHARS || 100000);
+}
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
   getLimiter: limited,
@@ -197,7 +200,7 @@ const budgetedCompletion = createBudgetedCompletion({
     dailyLimitUsd: process.env.AI_DAILY_BUDGET_USD,
     inputUsdPer1M: process.env.OPENAI_INPUT_USD_PER_1M,
     outputUsdPer1M: process.env.OPENAI_OUTPUT_USD_PER_1M,
-    maxInputChars: process.env.AI_MAX_INPUT_CHARS || 100000,
+    maxInputChars: getAiMaxInputChars(),
     maxOutputTokens: process.env.AI_MAX_OUTPUT_TOKENS || 5000
   })
 });
@@ -1155,15 +1158,14 @@ app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, requireS
       pages:(Array.isArray(audit.pages)?audit.pages:[]).slice(0,15).map(p=>({url:String(p.url||''),status:p.status??null,title:String(p.title||''),description:String(p.description||p.metaDescription||''),h1:Array.isArray(p.h1)?p.h1.slice(0,5):p.h1?[String(p.h1)]:[],canonical:String(p.canonical||''),robots:String(p.robots||''),issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,12).map(x=>({severity:x.severity,code:x.code,message:String(x.message||'')}))})),
       findings:(Array.isArray(audit.issues)?audit.issues:[]).slice(0,50).map(x=>({severity:x.severity,code:x.code,message:String(x.message||''),url:x.url||null})),
       integrations:{
-        searchConsole:audit.integrations?.searchConsole?.available?{siteUrl:audit.integrations.searchConsole.siteUrl,startDate:audit.integrations.searchConsole.startDate,endDate:audit.integrations.searchConsole.endDate,clicks:audit.integrations.searchConsole.clicks,impressions:audit.integrations.searchConsole.impressions,ctr:audit.integrations.searchConsole.ctr,averagePosition:audit.integrations.searchConsole.averagePosition,queryRows:(audit.integrations.searchConsole.queryRows||[]).slice(0,50),pageRows:(audit.integrations.searchConsole.pageRows||[]).slice(0,50),keywordOpportunities:(audit.integrations.searchConsole.keywordOpportunities||[]).slice(0,30),note:audit.integrations.searchConsole.note}:{available:false,reason:audit.integrations?.searchConsole?.reason||'No verified Search Console data was available.'},
-        pageSpeed:audit.integrations?.pageSpeed?.available?{url:audit.integrations.pageSpeed.url,scores:audit.integrations.pageSpeed.scores,labMetrics:audit.integrations.pageSpeed.labMetrics,fieldData:audit.integrations.pageSpeed.fieldData,opportunities:(audit.integrations.pageSpeed.opportunities||[]).slice(0,8),note:audit.integrations.pageSpeed.note}:{available:false,reason:audit.integrations?.pageSpeed?.reason||'No PageSpeed report was available.'}
+        searchConsole:audit.integrations?.searchConsole?.available?{available:true,siteUrl:audit.integrations.searchConsole.siteUrl,startDate:audit.integrations.searchConsole.startDate,endDate:audit.integrations.searchConsole.endDate,clicks:audit.integrations.searchConsole.totals?.clicks??audit.integrations.searchConsole.clicks,impressions:audit.integrations.searchConsole.totals?.impressions??audit.integrations.searchConsole.impressions,ctr:audit.integrations.searchConsole.totals?.ctr??audit.integrations.searchConsole.ctr,averagePosition:audit.integrations.searchConsole.totals?.position??audit.integrations.searchConsole.averagePosition,queryRows:(audit.integrations.searchConsole.queryRows||[]).slice(0,50),pageRows:(audit.integrations.searchConsole.pageRows||[]).slice(0,50),keywordOpportunities:(audit.integrations.searchConsole.keywordOpportunities||[]).slice(0,30),note:audit.integrations.searchConsole.note}:{available:false,reason:audit.integrations?.searchConsole?.reason||'No verified Search Console data was available.'},
+        pageSpeed:audit.integrations?.pageSpeed?.available?{available:true,url:audit.integrations.pageSpeed.url,scores:audit.integrations.pageSpeed.scores,labMetrics:audit.integrations.pageSpeed.labMetrics,fieldData:audit.integrations.pageSpeed.fieldData,opportunities:(audit.integrations.pageSpeed.opportunities||[]).slice(0,8),note:audit.integrations.pageSpeed.note}:{available:false,reason:audit.integrations?.pageSpeed?.reason||'No PageSpeed report was available.'}
       }};
-    const boundedEvidence=compactGrowthEvidence(evidence, Math.min(65000, Math.max(10000, Number(process.env.AI_MAX_INPUT_CHARS||100000)-12000)));
     const system='You are a senior SEO strategist. Use only supplied technical audit evidence. Do not invent rankings, search volume, traffic, backlinks, conversions, competitors or business facts. Separate observations, hypotheses and data gaps. Prioritize practical ethical improvements. Every action is advisory and requires customer approval. Return valid JSON only.';
-    const prompt='Create a practical SEO Growth Plan from this audit and connected Google evidence. When Search Console data is available, prioritize measured query/page opportunities using supplied clicks, impressions, CTR and average position; average position is a period-level metric, not an exact rank. When PageSpeed is available, distinguish Lighthouse lab scores from Chrome UX field data and use only supplied findings. If an integration is unavailable, list it as a data gap and do not infer zero traffic or poor performance. Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. Audit evidence:\n'+JSON.stringify(boundedEvidence);
+    const prompt='Create a practical SEO Growth Plan from this audit and connected Google evidence. When Search Console data is available, prioritize measured query/page opportunities using supplied clicks, impressions, CTR and average position; average position is a period-level metric, not an exact rank. When PageSpeed is available, distinguish Lighthouse lab scores from Chrome UX field data and use only supplied findings. If an integration is unavailable, list it as a data gap and do not infer zero traffic or poor performance. Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. If evidence was omitted due to size, mention that in dataGaps. Audit evidence:';
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const limit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);if(!Number.isSafeInteger(limit)||limit<1)throw new Error('Invalid AI output token limit.');
-    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:Math.min(4500,limit)});
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:buildGrowthPlanMessages(system,prompt,evidence,getAiMaxInputChars()),max_completion_tokens:Math.min(4500,limit)});
     await recordAIUsage(completion,'Customer SEO Growth Plan');
     if(completion.choices?.[0]?.finish_reason==='length')throw new Error('Growth Plan response was truncated.');
     const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
@@ -2382,31 +2384,36 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const evidence={
-    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',
+    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverageNote:audit.coverageNote||'Limited sample',
     pages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,internalLinkCount:(p.internalLinks||[]).length,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
-    crawlFindings:(audit.issues||[]).slice(0,60),
-    searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
-    pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
+    findings:(audit.issues||[]).slice(0,60),
+    integrations:{
+      searchConsole:gsc?{available:true,siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.totals?.clicks??gsc.clicks,impressions:gsc.totals?.impressions??gsc.impressions,ctr:gsc.totals?.ctr??gsc.ctr,averagePosition:gsc.totals?.position??gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:{available:false},
+      pageSpeed:speed?{available:true,url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics||speed.metrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:{available:false}
+    }
   };
   try{
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-    const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
-    const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
-    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
+    const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. If evidence was omitted due to size, mention that in dataGaps. Return only valid JSON.';
+    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:';
     const configuredOutputLimit=Number(process.env.AI_MAX_OUTPUT_TOKENS || 5000);
     if(!Number.isSafeInteger(configuredOutputLimit)||configuredOutputLimit<1)throw new Error('AI_MAX_OUTPUT_TOKENS must be a positive whole number.');
     const planTokenBudget=Math.min(6000,configuredOutputLimit);
-    const requestPlan=async(userPrompt,tokenBudget)=>client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:userPrompt}],max_completion_tokens:tokenBudget});
-    let completion=await requestPlan(prompt,planTokenBudget);
-    let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+    const requestPlan=(instructions)=>client.chat.completions.create({
+      model:process.env.OPENAI_MODEL,
+      messages:buildGrowthPlanMessages(system,instructions,evidence,getAiMaxInputChars()),
+      max_completion_tokens:planTokenBudget
+    });
+    let completion=await requestPlan(prompt);
+    let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
     let plan;
     try{
       if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response reached its output limit.');
       plan=JSON.parse(raw);
     }catch(parseError){
-      const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]}\\nEvidence: '+JSON.stringify(agentEvidence);
-      completion=await requestPlan(retryPrompt,planTokenBudget);
-      raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+      const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]} Evidence:';
+      completion=await requestPlan(retryPrompt);
+      raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
       if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response was truncated twice; reduce the audit sample and retry.');
       plan=JSON.parse(raw);
     }
@@ -2705,14 +2712,18 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
   try{speed=await pageSpeedReport({url:target,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})}catch(error){dataGaps.push('PageSpeed refresh unavailable: '+String(error.message||'unknown error').slice(0,180))}
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw new Error('OpenAI is not configured for scheduled SEO planning.');
   const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote,
+  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverageNote:audit.coverageNote,
    pages:(audit.pages||[]).slice(0,15).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
-   crawlFindings:(audit.issues||[]).slice(0,50),
-   searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:null,
-   pageSpeed:speed?{scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:null,dataGaps};
-  completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},max_completion_tokens:3000,
-   messages:[{role:'system',content:'You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. Return JSON only.'},
-   {role:'user',content:'Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence: '+JSON.stringify(evidence)}]});
+   findings:(audit.issues||[]).slice(0,50),
+   integrations:{searchConsole:gsc?{available:true,siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.totals?.clicks??gsc.clicks,impressions:gsc.totals?.impressions??gsc.impressions,ctr:gsc.totals?.ctr??gsc.ctr,averagePosition:gsc.totals?.position??gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:{available:false},
+   pageSpeed:speed?{available:true,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:{available:false}},dataGaps};
+  const system='You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. If evidence was omitted due to size, mention that in dataGaps. Return JSON only.';
+  const prompt='Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence:';
+  completion=await client.chat.completions.create({
+    model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},
+    max_completion_tokens:Math.min(3000,Number(process.env.AI_MAX_OUTPUT_TOKENS||5000)),
+    messages:buildGrowthPlanMessages(system,prompt,evidence,getAiMaxInputChars())
+  });
   const plan=JSON.parse(String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim());
   if(!Array.isArray(plan.actions))throw new Error('Scheduled SEO plan did not include an actions array.');
   const next=structuredClone(state);next.seoAudits=[audit,...(next.seoAudits||[])].slice(0,20);
