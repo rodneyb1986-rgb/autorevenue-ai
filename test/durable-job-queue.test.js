@@ -33,17 +33,21 @@ test('claim uses row locking and reclaims expired worker leases', async () => {
 
 test('completion stores a result and clears the lease', async () => {
   const pool = fakePool(), queue = createDurableJobQueue(pool);
-  await queue.complete('job-1', { ok: true });
+  assert.equal(await queue.complete({ id: 'job-1', attempts: 2 }, { ok: true }, 'worker-a'), true);
+  assert.deepEqual(pool.calls[0].params.slice(2), ['worker-a', 2]);
+  assert.match(pool.calls[0].sql, /locked_by=\$3 AND attempts=\$4 AND locked_until > now\(\)/);
   assert.match(pool.calls[0].sql, /status='completed'/);
   assert.equal(pool.calls[0].params[1], JSON.stringify({ ok: true }));
 });
 
 test('failure requeues with backoff and eventually marks terminal failure', async () => {
   const pool = fakePool(), queue = createDurableJobQueue(pool, { maxAttempts: 3 });
-  await queue.fail({ id: 'job-1', attempts: 1, max_attempts: 3 }, new Error('temporary'));
+  await queue.fail({ id: 'job-1', attempts: 1, max_attempts: 3 }, new Error('temporary'), 'worker-a');
   assert.equal(pool.calls[0].params[1], 'queued');
   assert.equal(pool.calls[0].params[2], 'temporary');
-  await queue.fail({ id: 'job-2', attempts: 3, max_attempts: 3 }, new Error('fatal'));
+  await queue.fail({ id: 'job-2', attempts: 3, max_attempts: 3 }, new Error('fatal'), 'worker-b');
+  assert.deepEqual(pool.calls[1].params.slice(4), ['worker-b', 3]);
+  assert.match(pool.calls[1].sql, /locked_by=\$5 AND attempts=\$6 AND locked_until > now\(\)/);
   assert.equal(pool.calls[1].params[1], 'failed');
 });
 
@@ -55,7 +59,7 @@ test('rejects invalid job types and missing database pools', async () => {
 
 test('heartbeat extends only the current worker lease', async () => {
   const pool = fakePool(), queue = createDurableJobQueue(pool);
-  const renewed = await queue.heartbeat('job-1', 'worker-a');
+  const renewed = await queue.heartbeat('job-1', 'worker-a', 2);
   assert.equal(renewed.id, 'job-1');
   assert.match(pool.calls[0].sql, /locked_by=\$2/);
   assert.match(pool.calls[0].sql, /locked_until > now\(\)/);
