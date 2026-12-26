@@ -22,7 +22,14 @@ test('SEO Super Agent registration, background audit, report isolation and expir
     pages:Array.from({length:15},(_,i)=>({url:'https://example.org/product/'+i,title:'Long "product" text '.repeat(170),
       issues:Array.from({length:12},()=>({severity:'High',code:'fixture',message:'Description "issue" '.repeat(170)}))})),
     issues:Array.from({length:45},()=>({severity:'High',code:'fixture',message:'Description "issue" '.repeat(170)}))};
-  require('../lib/seo-crawler').crawlWebsite=async website=>({...audit,website,target:website});
+  const crawler=require('../lib/seo-crawler');
+  crawler.crawlWebsite=async website=>({...audit,website,target:website});
+  crawler.inspectApprovedPages=async (website,targets)=>{
+    assert.equal(new URL(website).origin,'https://example.org');
+    assert.deepEqual(targets,[audit.pages[0].url]);
+    return {pages:[{url:targets[0],resolvedUrl:targets[0],status:200,title:'Updated and confirmed',description:'Verified page description'}],
+      errors:[],pagesCrawled:1,pageLimit:1};
+  };
   Object.assign(process.env,{OPENAI_API_KEY:'fixture',OPENAI_MODEL:'fixture',AI_DAILY_BUDGET_USD:'1',
     OPENAI_INPUT_USD_PER_1M:'2',OPENAI_OUTPUT_USD_PER_1M:'8',AI_MAX_INPUT_CHARS:'10000',AI_MAX_OUTPUT_TOKENS:'4500',
     ADMIN_PASSWORD:'fixture-admin'});
@@ -122,6 +129,19 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal((await call(path+'/growth-plan',a,{})).existing,true);
   await call(path+'/growth-plan',b,{},404);
   assert.equal(growthRequests.length,3);
+  const testedAction=customerPlan.report.actions[0];
+  const validatePath=path+'/growth-plan/'+customerPlan.report.id+'/actions/'+testedAction.actionId+'/validate';
+  await call(validatePath,a,{},404);
+  await call(validatePath,b,{},404);
+  Object.assign(testedAction,{status:'implementation_approved',implementationPlan:{
+    status:'approved_for_implementation',ownerApprovedAt:new Date().toISOString(),steps:[{targetUrl:audit.pages[0].url}]
+  }});
+  await client.query("UPDATE pg_temp.autorevenue_ai_seo_reports SET payload=jsonb_set(payload,'{actions}',$2::jsonb) WHERE id=$1",[customerPlan.report.id,JSON.stringify([testedAction])]);
+  const validation=await call(validatePath,a,{},201);
+  assert.equal(validation.report.status,'passed');
+  assert.equal(validation.report.pages[0].before.title,audit.pages[0].title);
+  assert.equal(validation.report.pages[0].title,'Updated and confirmed');
+  assert.equal(validation.report.websiteWritesPerformed,false);
   await client.query(`INSERT INTO autorevenue_ai_seo_monitoring(project_id,customer_id,enabled,next_run_at)
     SELECT id,customer_id,true,now() FROM autorevenue_ai_seo_projects WHERE id=$1`,[project.id]);
   await client.query("INSERT INTO autorevenue_ai_jobs(job_type,status) VALUES ('seo.monitoring','queued')");
@@ -146,7 +166,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal((await call('account',again)).access,'inactive');
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
-  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,3);
+  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,4);
   await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249},409);
   const upgrade=await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249,confirmRenewalUsd:456,confirmDiscountMonths:3});
   assert.equal(upgrade.url,'https://example.invalid/checkout');

@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { TARGETS: SEO_AUTO_PUBLISH_TARGETS, runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
-const { crawlWebsite } = require('./lib/seo-crawler');
+const { crawlWebsite, inspectApprovedPages } = require('./lib/seo-crawler');
 const { searchConsoleProperties, searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
@@ -1388,9 +1388,10 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const site=new URL(owned.rows[0].website);
     if(!['http:','https:'].includes(site.protocol)) return res.status(400).json({error:'The project website must use HTTP or HTTPS.'});
     const {baselineAction,baseline}=require('./lib/seo-baseline');
+    const original=await pool.query("SELECT payload,created_at FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
+    const sourceAudit=original.rows[0];
     if(baselineAction(action.title)){
-      const original=await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
-      const source=original.rows[0]?.payload?.integrations?.searchConsole;
+      const source=sourceAudit?.payload?.integrations?.searchConsole;
       const google=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
       const value=google.rows[0]?.refresh_token_encrypted;
       if(!value||!source?.available||!source.siteUrl||!source.startDate||!source.endDate)
@@ -1418,8 +1419,9 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     if(!safeTargets.length)return res.status(409).json({error:'No approved same-site page is available to validate.'});
     if(safeTargets.length===1 && /duplicate|compare|comparison|pair|distinguish/i.test(action.title))
       return res.status(409).json({error:'A comparison needs two distinct approved pages.'});
-    const crawl=await crawlWebsite(owned.rows[0].website);
-    const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
+    const crawl=await inspectApprovedPages(site.href,safeTargets);
+    const pages=crawl.pages;
+    const previousPages=new Map((sourceAudit?.payload?.pages||[]).map(page=>[page.url,page]));
     const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
     const normalize=value=>String(value||'').trim().replace(/\s+/g,' ').toLowerCase();
     const duplicateGroups=(field)=> {
@@ -1433,7 +1435,8 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const duplicateTitles=duplicateGroups('title');
     const duplicateDescriptions=duplicateGroups('description');
     const pageResults=pages.map(page=>({
-      url:page.url,status:page.status,title:page.title||'',description:page.description||'',
+      url:page.url,resolvedUrl:page.resolvedUrl,status:page.status,title:page.title||'',description:page.description||'',
+      before:previousPages.has(page.url)?{title:previousPages.get(page.url).title??null,description:previousPages.get(page.url).description??null}:null,
       titlePresent:Boolean(String(page.title||'').trim()),
       descriptionPresent:Boolean(String(page.description||'').trim()),
       titleUnique:!duplicateTitles.some(group=>group.includes(page.url)),
@@ -1441,14 +1444,14 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
       accuracyRequiresOwnerReview:true
     }));
     const allFound=missing.length===0&&pages.length===safeTargets.length;
-    const uniquenessPass=allFound&&pageResults.every(page=>page.titlePresent&&page.descriptionPresent&&page.titleUnique&&page.descriptionUnique);
+    const uniquenessPass=allFound&&pageResults.every(page=>page.status>=200&&page.status<300&&page.titlePresent&&page.descriptionPresent&&page.titleUnique&&page.descriptionUnique);
     const report={
       id:crypto.randomUUID(),reportType:'seo_validation',projectId:req.params.id,growthPlanId:found.rows[0].id,actionId:action.actionId,
       createdAt:new Date().toISOString(),website:site.origin,mode:'read_only',notApplied:true,published:false,websiteWritesPerformed:false,
       status:uniquenessPass?'passed':'needs_review',
-      summary:uniquenessPass&&safeTargets.length===1?'The approved page has a title and description. No comparison was performed.':uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
+      summary:uniquenessPass&&safeTargets.length===1?'The approved page has a title and description.':uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
       checks:{targetCount:safeTargets.length,pagesFound:pages.length,missingPages:missing,distinctTitles:duplicateTitles.length===0,distinctDescriptions:duplicateDescriptions.length===0,nonemptyTitles:pageResults.every(page=>page.titlePresent),nonemptyDescriptions:pageResults.every(page=>page.descriptionPresent),searchConsole:'not_checked',accuracy:'manual_owner_review_required'},
-      pages:pageResults,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
+      pages:pageResults,sourceAuditDate:sourceAudit?.created_at??null,fetchErrors:crawl.errors,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
       dataGaps:['Google Search Console query/page performance was not included in this validation run.','Metadata accuracy and alignment with actual page content require owner review.']
     };
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'seo_validation',report]);
