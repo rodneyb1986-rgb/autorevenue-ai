@@ -10,6 +10,7 @@ const { crawlWebsite, inspectApprovedPages } = require('./lib/seo-crawler');
 const { searchConsoleProperties, searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
+const { GOOGLE_ANALYTICS_SCOPE, comparisonWindows, evidencePages, pageSearchReport, pageAnalyticsReport } = require('./lib/seo-page-outcomes');
 
 const membership=require('./lib/seo-membership');
 const {getSeoTier}=require('./lib/seo-tiers');
@@ -268,6 +269,8 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, master_enabled boolean NOT NULL DEFAULT true, seo_level integer NOT NULL DEFAULT 2 CHECK (seo_level BETWEEN 0 AND 4), autonomy_mode text NOT NULL DEFAULT 'approval' CHECK (autonomy_mode = 'approval'), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth_states (state_hash text PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now(), scope text NOT NULL DEFAULT 'webmasters.readonly')");
+    await pool.query("ALTER TABLE autorevenue_ai_customer_google_oauth_states ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAULT 'search_console'");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_analytics_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals (id uuid PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, product_id bigint NOT NULL, product_name text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL CHECK (status IN ('proposed','published','rolled_back')), rollback_token text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals_owner_idx ON autorevenue_ai_hayspear_seo_proposals(customer_id, project_id, created_at DESC)");
@@ -776,17 +779,74 @@ app.get('/api/customer/seo/google/connect', customerSession, requireSeoFunctionL
     res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state:stateToken})});
   } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
 });
+app.get('/api/customer/seo/analytics/status', customerSession, requireSeoFunctionLevel('monitoring',1), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const saved = await pool.query('SELECT 1 FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1', [tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,connected:saved.rowCount > 0});
+  } catch {
+    res.status(503).json({error:'Could not check the Google Analytics connection.'});
+  }
+});
+app.post('/api/customer/seo/analytics/connect', customerSession, requireSeoFunctionLevel('monitoring',1), limited('customer-analytics-connect',10,3600000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if (!process.env.GOOGLE_OAUTH_CLIENT_ID || !process.env.GOOGLE_OAUTH_CLIENT_SECRET)
+      return res.status(503).json({error:'Google OAuth is not configured on this service.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const state = crypto.randomBytes(32).toString('hex');
+    await pool.query(
+      "INSERT INTO autorevenue_ai_customer_google_oauth_states (state_hash,customer_id,expires_at,purpose) VALUES ($1,$2,now()+interval '10 minutes','analytics')",
+      [sha256(state),tenant.id]
+    );
+    res.set('Cache-Control','no-store').json({ok:true,url:authorizationUrl({
+      clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state,analytics:true
+    })});
+  } catch {
+    res.status(503).json({error:'Could not start the Google Analytics connection.'});
+  }
+});
+app.delete('/api/customer/seo/analytics', customerSession, async (req,res) => {
+  try {
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query("DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE customer_id=$1 AND purpose='analytics'", [tenant.id]);
+      await db.query('DELETE FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1', [tenant.id]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally {
+      db.release();
+    }
+    res.set('Cache-Control','no-store').json({ok:true});
+  } catch {
+    res.status(503).json({error:'Could not disconnect Google Analytics.'});
+  }
+});
 app.get('/api/customer/seo/google/callback', async(req,res) => {
   const stateToken=String(req.query.state||'');
   if (!pool || !/^[a-f0-9]{64}$/i.test(stateToken)) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
   let pending;
   try {
-    const consumed = await pool.query(
-      'DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING customer_id',
-      [sha256(stateToken)]
+    const stateHash = sha256(stateToken);
+    const found = await pool.query(
+      'SELECT purpose FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now()', [stateHash]
     );
-    if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
-    pending = {customerId:consumed.rows[0].customer_id};
+    if (!found.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+    if (found.rows[0].purpose==='analytics') {
+      // Claim Analytics state with the credential write so a disconnect can cancel a pending callback.
+      pending = {stateHash,analytics:true};
+    } else {
+      const consumed = await pool.query(
+        "DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND purpose='search_console' AND expires_at>now() RETURNING customer_id", [stateHash]
+      );
+      if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+      pending = {customerId:consumed.rows[0].customer_id};
+    }
   } catch (error) {
     console.error('Customer Google OAuth state lookup failed:',error.message);
     return res.status(503).send('Customer Google connection is temporarily unavailable. Return to your customer portal and reconnect.');
@@ -795,11 +855,21 @@ app.get('/api/customer/seo/google/callback', async(req,res) => {
     if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
     const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:customerGoogleOAuthRedirectUri()});
     const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
+    if (pending.analytics) {
+      if (!String(tokens.scope || '').split(/\s+/).includes(GOOGLE_ANALYTICS_SCOPE))
+        throw new Error('The Google Analytics read-only permission was not granted.');
+      const saved = await pool.query(
+        "WITH claimed AS (DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND purpose='analytics' AND expires_at>now() RETURNING customer_id) INSERT INTO autorevenue_ai_customer_analytics_oauth (customer_id,refresh_token_encrypted) SELECT customer_id,$2::jsonb FROM claimed ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now()",
+        [pending.stateHash,JSON.stringify(encrypted)]
+      );
+      if (!saved.rowCount) return res.status(400).send('Analytics connection expired. Return to the customer portal and reconnect.');
+      return res.redirect('/customer-portal.html?google_analytics=connected#seo-workspace');
+    }
     await pool.query("INSERT INTO autorevenue_ai_customer_google_oauth (customer_id,refresh_token_encrypted,connected_at,scope) VALUES ($1,$2,now(),'webmasters.readonly') ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now(),scope='webmasters.readonly'",[pending.customerId,JSON.stringify(encrypted)]);
     res.redirect('/customer-portal.html?google_search_console=connected#seo-workspace');
   } catch(error) {
     console.error('Customer Google OAuth callback failed:',error.message);
-    res.status(400).send('Google Search Console connection failed. Return to the customer portal and try again.');
+    res.status(400).send((pending.analytics?'Google Analytics':'Google Search Console')+' connection failed. Return to the customer portal and try again.');
   }
 });
 app.get('/api/customer/seo/google/properties', customerSession, requireSeoFunctionLevel('searchConsole',1), limited('customer-seo-google-properties',10,60*60*1000), async(req,res) => {
@@ -1435,7 +1505,7 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const duplicateTitles=duplicateGroups('title');
     const duplicateDescriptions=duplicateGroups('description');
     const pageResults=pages.map(page=>({
-      url:page.url,resolvedUrl:page.resolvedUrl,status:page.status,title:page.title||'',description:page.description||'',
+      url:page.url,resolvedUrl:page.resolvedUrl,canonical:page.canonical||null,status:page.status,title:page.title||'',description:page.description||'',
       before:previousPages.has(page.url)?{title:previousPages.get(page.url).title??null,description:previousPages.get(page.url).description??null}:null,
       titlePresent:Boolean(String(page.title||'').trim()),
       descriptionPresent:Boolean(String(page.description||'').trim()),
@@ -1459,6 +1529,103 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }catch(error){
     console.error('Customer SEO read-only validation failed:',error.message);
     res.status(502).json({error:'Read-only validation could not be completed. No website changes were made.'});
+  }
+});
+
+app.post('/api/customer/seo/projects/:id/validations/:validationId/outcomes', customerSession,
+  requireSeoFunctionLevel('monitoring',1), limited('customer-seo-outcomes',8,3600000), async (req,res) => {
+  const { id:projectId, validationId } = req.params;
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  if (!uuid.test(projectId) || !uuid.test(validationId)) return res.status(404).json({error:'SEO validation not found.'});
+  const propertyId = String(req.body?.analyticsPropertyId || '').trim();
+  if (propertyId && !/^\d{1,20}$/.test(propertyId)) return res.status(400).json({error:'Enter a numeric GA4 property ID.'});
+  const deploymentNote = String(req.body?.deploymentNote || '').trim();
+  if (!deploymentNote || deploymentNote.length > 300)
+    return res.status(400).json({error:'Describe what went live in 300 characters or fewer.'});
+  let windows;
+  try {
+    windows = comparisonWindows(String(req.body?.deployedOn || ''), req.body?.days ?? 28);
+  } catch (error) {
+    return res.status(400).json({error:error.message});
+  }
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const project = await pool.query('SELECT website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2', [projectId,tenant.id]);
+    if (!project.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const saved = await pool.query("SELECT payload,created_at FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='seo_validation'", [validationId,projectId,tenant.id]);
+    if (!saved.rowCount) return res.status(404).json({error:'SEO validation not found.'});
+    const validation = saved.rows[0].payload;
+    if (!uuid.test(validation.growthPlanId || '') || !validation.actionId)
+      return res.status(409).json({error:'Choose a live-page validation tied to an approved action.'});
+    const planRow = await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'", [validation.growthPlanId,projectId,tenant.id]);
+    const plan = planRow.rows[0]?.payload;
+    const action = plan?.actions?.find(item=>item.actionId===validation.actionId);
+    const approvedAt = action?.implementationPlan?.ownerApprovedAt;
+    if (!approvedAt || action.status!=='implementation_approved')
+      return res.status(409).json({error:'The linked action requires final implementation approval.'});
+    const checkedAt = new Date(saved.rows[0].created_at).toISOString();
+    if (windows.deployedOn < approvedAt.slice(0,10) || windows.deployedOn > checkedAt.slice(0,10))
+      return res.status(409).json({error:'Use a deployment date between the final approval and the live-page check. Run a new validation if the change happened later.'});
+    if (!windows.ready)
+      return res.status(409).json({error:'The matched post-deployment window is ready on '+windows.readyOn+'. Google data gets four days to settle after the comparison ends.'});
+    const website = project.rows[0].website;
+    const pages = evidencePages(validation,website);
+    if (!pages.length) return res.status(409).json({error:'Run a validation that confirms a live same-site page returned HTTP 2xx.'});
+
+    const [search, analytics] = await Promise.all([
+      pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]),
+      propertyId ? pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1',[tenant.id]) : null
+    ]);
+    async function provider(result, getReport, reconnectMessage) {
+      let token;
+      const encrypted = result?.rows[0]?.refresh_token_encrypted;
+      if (encrypted) {
+        try {
+          token = await refreshAccessToken({
+            refreshToken:decryptRefreshToken(typeof encrypted==='string'?JSON.parse(encrypted):encrypted,process.env.APP_SESSION_SECRET),
+            clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET
+          });
+        } catch {
+          return { unavailable:reconnectMessage };
+        }
+      }
+      try {
+        return await getReport(token);
+      } catch (error) {
+        return { unavailable:error.message };
+      }
+    }
+    const [searchReport, analyticsReport] = await Promise.all([
+      provider(search,token=>pageSearchReport(token,pages,windows),'Reconnect Google Search Console to refresh its read-only access.'),
+      provider(analytics,token=>pageAnalyticsReport(token,propertyId,pages,windows,website),'Reconnect Google Analytics to refresh its read-only access.')
+    ]);
+    if (!searchReport.rows && !analyticsReport.rows)
+      return res.status(409).json({error:[searchReport.unavailable,analyticsReport.unavailable].filter(Boolean).join(' ')});
+    const report = {
+      validationId,growthPlanId:validation.growthPlanId,actionId:validation.actionId,sourceAuditId:plan.sourceAuditId,
+      actionTitle:action.title,sourceAuditDate:validation.sourceAuditDate,approvedAt,checkedAt,
+      deploymentNote,deploymentSource:'customer_reported',windows,
+      sources:{
+        searchConsole:{property:searchReport.property,unavailable:searchReport.unavailable},
+        analytics:{propertyId:analyticsReport.propertyId,streamId:analyticsReport.streamId,currency:analyticsReport.currency,
+          timeZone:analyticsReport.timeZone,limited:analyticsReport.limited,unavailable:analyticsReport.unavailable}
+      },
+      pages:pages.map(page=>{
+        const landing = new URL(page.liveUrl);
+        const measurement = range => ({
+          search:page.searchUrl ? searchReport.rows?.[range]?.[page.searchUrl] || null : null,
+          analytics:landing.search ? null : analyticsReport.rows?.[range]?.[landing.pathname] || null
+        });
+        return {...page,periods:{before:measurement('before'),after:measurement('after')}};
+      })
+    };
+    const row = await pool.query("INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,'seo_page_outcomes',$3) RETURNING id,created_at",
+      [tenant.id,projectId,report]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,report:{id:row.rows[0].id,createdAt:row.rows[0].created_at,...report}});
+  } catch (error) {
+    console.error('SEO page outcome report failed:',error.message);
+    res.status(503).json({error:'Could not save the page outcome report. Try again shortly.'});
   }
 });
 
