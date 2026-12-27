@@ -13,11 +13,13 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await client.query('SET search_path TO pg_temp, pg_catalog');
   await client.query(m.schema.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   // Use the same DDL as startup in a session with no access via search_path to app tables.
-  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|state|sessions|ai_budget_daily|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits|seo_monitoring|jobs) .*?)["']\);/g)){
+  for(const [,ddl] of source.matchAll(/await pool\.query\(["'](CREATE TABLE IF NOT EXISTS autorevenue_ai_(?:system_logs|state|sessions|ai_budget_daily|customer_login_tokens|customer_sessions|seo_customers|customer_automation_settings|customer_google_oauth|customer_google_oauth_states|customer_analytics_oauth|seo_projects|seo_reports|seo_audit_jobs|stripe_events|rate_limits|seo_monitoring|jobs) .*?)["']\);/g)){
     await client.query(ddl.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
   }
+  await client.query("ALTER TABLE autorevenue_ai_customer_google_oauth_states ADD COLUMN purpose text NOT NULL DEFAULT 'search_console'");
   const db={query:client.query.bind(client),connect:async()=>({...db,release(){}})};
-  Object.assign(process.env,{PORT:'0',APP_BASE_URL:'https://example.invalid',RESEND_API_KEY:'fake',EMAIL_FROM:'test@example.invalid',GOOGLE_PAGESPEED_API_KEY:''});
+  Object.assign(process.env,{PORT:'0',APP_BASE_URL:'https://example.invalid',RESEND_API_KEY:'fake',EMAIL_FROM:'test@example.invalid',GOOGLE_PAGESPEED_API_KEY:'',GOOGLE_OAUTH_CLIENT_ID:'google-fixture',
+    GOOGLE_OAUTH_CLIENT_SECRET:'google-fixture-secret',APP_SESSION_SECRET:'fixture-secret-for-google-oauth-at-least-32-characters'});
   const audit={id:'fixture-audit',score:87,startedAt:new Date().toISOString(),pagesCrawled:15,
     pages:Array.from({length:15},(_,i)=>({url:'https://example.org/product/'+i,title:'Long "product" text '.repeat(170),
       issues:Array.from({length:12},()=>({severity:'High',code:'fixture',message:'Description "issue" '.repeat(170)}))})),
@@ -78,6 +80,35 @@ test('SEO Super Agent registration, background audit, report isolation and expir
       magic=JSON.parse(options.body).html.match(/token=([a-f0-9]{64})/)[1];
       return Response.json({});
     }
+    if(url==='https://oauth2.googleapis.com/token'){
+      const type=options.body.get('grant_type'), code=options.body.get('code');
+      if(type==='authorization_code')return Response.json({
+        refresh_token:code+'-refresh',
+        scope:'https://www.googleapis.com/auth/'+(code==='analytics'?'analytics.readonly':'webmasters.readonly')
+      });
+      return Response.json({access_token:options.body.get('refresh_token')+'-access'});
+    }
+    if(url==='https://searchconsole.googleapis.com/webmasters/v3/sites'){
+      assert.equal(options.headers.authorization,'Bearer console-refresh-access');
+      return Response.json({siteEntry:[{siteUrl:'sc-domain:example.org',permissionLevel:'siteOwner'}]});
+    }
+    if(url.startsWith('https://searchconsole.googleapis.com/webmasters/v3/sites/')){
+      assert.equal(options.headers.authorization,'Bearer console-refresh-access');
+      return Response.json({rows:[{keys:[audit.pages[0].url],clicks:3,impressions:30}]});
+    }
+    if(url.startsWith('https://analyticsadmin.googleapis.com/v1beta/properties/')){
+      assert.equal(options.headers.authorization,'Bearer analytics-refresh-access');
+      return Response.json({dataStreams:[{type:'WEB_DATA_STREAM',name:'properties/123/dataStreams/42',webStreamData:{defaultUri:'https://example.org'}}]});
+    }
+    if(url==='https://analyticsdata.googleapis.com/v1beta/properties/123:runReport'){
+      assert.equal(options.headers.authorization,'Bearer analytics-refresh-access');
+      return Response.json({
+        dimensionHeaders:[{name:'landingPage'},{name:'dateRange'}],
+        metricHeaders:[{name:'sessions'},{name:'ecommercePurchases'},{name:'purchaseRevenue'}],
+        metadata:{currencyCode:'USD'},
+        rows:[{dimensionValues:[{value:'/product/0'},{value:'after'}],metricValues:[{value:'4'},{value:'1'},{value:'54.25'}]}]
+      });
+    }
     assert.ok(url.startsWith('http://127.0.0.1:'));
     return real(url.replace('http://127.0.0.1:0/',origin+'/'),options);
   };
@@ -134,7 +165,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   await call(validatePath,a,{},404);
   await call(validatePath,b,{},404);
   Object.assign(testedAction,{status:'implementation_approved',implementationPlan:{
-    status:'approved_for_implementation',ownerApprovedAt:new Date().toISOString(),steps:[{targetUrl:audit.pages[0].url}]
+    status:'approved_for_implementation',ownerApprovedAt:new Date(Date.now()-60*86400000).toISOString(),steps:[{targetUrl:audit.pages[0].url}]
   }});
   await client.query("UPDATE pg_temp.autorevenue_ai_seo_reports SET payload=jsonb_set(payload,'{actions}',$2::jsonb) WHERE id=$1",[customerPlan.report.id,JSON.stringify([testedAction])]);
   const validation=await call(validatePath,a,{},201);
@@ -142,6 +173,39 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal(validation.report.pages[0].before.title,audit.pages[0].title);
   assert.equal(validation.report.pages[0].title,'Updated and confirmed');
   assert.equal(validation.report.websiteWritesPerformed,false);
+  async function callback(connection,code) {
+    const state=new URL(connection.url).searchParams.get('state');
+    return fetch(origin+'/api/customer/seo/google/callback?state='+state+'&code='+code,{redirect:'manual'});
+  }
+  const outdated=await call('seo/analytics/connect',a,{});
+  const disconnected=await fetch(origin+'/api/customer/seo/analytics',{method:'DELETE',headers:{Authorization:'Bearer '+a}});
+  assert.equal(disconnected.status,200);
+  assert.equal((await callback(outdated,'analytics')).status,400);
+  const analytics=await call('seo/analytics/connect',a,{});
+  assert.equal(new URL(analytics.url).searchParams.get('scope'),'https://www.googleapis.com/auth/analytics.readonly');
+  const consoleConnection=await call('seo/google/connect',a);
+  assert.equal(new URL(consoleConnection.url).searchParams.get('scope'),'https://www.googleapis.com/auth/webmasters.readonly');
+  assert.equal((await callback(analytics,'analytics')).status,302);
+  assert.equal((await callback(analytics,'analytics')).status,400);
+  assert.equal((await callback(consoleConnection,'console')).status,302);
+  assert.equal((await call('seo/analytics/status',a)).connected,true);
+  assert.equal((await call('seo/analytics/status',b)).connected,false);
+
+  const outcomePath=path+'/validations/'+validation.report.id+'/outcomes';
+  const deployment={deployedOn:new Date(Date.now()-40*86400000).toISOString().slice(0,10),
+    deploymentNote:'Published the approved fixture title',days:28,analyticsPropertyId:'123'};
+  await call(outcomePath,b,deployment,404);
+  await call(outcomePath,a,{...deployment,deployedOn:new Date().toISOString().slice(0,10)},409);
+  const outcome=(await call(outcomePath,a,deployment,201)).report;
+  assert.equal(outcome.validationId,validation.report.id);
+  assert.equal(outcome.deploymentSource,'customer_reported');
+  assert.equal(outcome.pages[0].before.title,audit.pages[0].title);
+  assert.equal(outcome.pages[0].periods.before.analytics,null);
+  assert.equal(outcome.pages[0].periods.after.analytics.purchaseRevenue,54.25);
+  assert.deepEqual(outcome.pages[0].periods.after.search,{clicks:3,impressions:30});
+  assert.equal((await call(path+'/reports',a)).reports.some(report=>report.report_type==='seo_page_outcomes'),true);
+  await call(path+'/reports',b,undefined,404);
+
   await client.query(`INSERT INTO autorevenue_ai_seo_monitoring(project_id,customer_id,enabled,next_run_at)
     SELECT id,customer_id,true,now() FROM autorevenue_ai_seo_projects WHERE id=$1`,[project.id]);
   await client.query("INSERT INTO autorevenue_ai_jobs(job_type,status) VALUES ('seo.monitoring','queued')");
@@ -166,7 +230,7 @@ test('SEO Super Agent registration, background audit, report isolation and expir
   assert.equal((await call('account',again)).access,'inactive');
   await call(path+'/reports',a,undefined,403);
   await call('seo/audit-jobs/'+jobId,again,undefined,403);
-  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,4);
+  assert.equal((await client.query('SELECT * FROM pg_temp.autorevenue_ai_seo_reports')).rowCount,5);
   await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249},409);
   const upgrade=await call('upgrade',again,{offer:'founding',confirmMonthlyUsd:249,confirmRenewalUsd:456,confirmDiscountMonths:3});
   assert.equal(upgrade.url,'https://example.invalid/checkout');
