@@ -187,7 +187,31 @@ async function load(){try{const d=await api('/api/customer/account');$('signin')
  $('begin-project').hidden=d.access!=='trial';
  if(params.get('upgrade')==='success' && d.access!=='active')showMessage('upgrade-message','Waiting for Stripe confirmation. Refresh this page shortly.');
  $('orders').innerHTML=d.orders.length?d.orders.map(o=>'<div class="item"><strong>'+escapeHtml(o.productName||'Order')+'</strong><span class="muted">'+escapeHtml(o.createdAt||'')+' · '+escapeHtml(o.paymentStatus||'')+' · '+escapeHtml(o.currency||'')+' '+escapeHtml(o.amountTotal??'')+'</span>'+(o.downloadUrl?'<p><a href="'+escapeHtml(o.downloadUrl)+'">Download purchase</a></p>':'')+'</div>').join(''):'<p>No purchases are currently associated with this account.</p>';$('subscriptions').innerHTML=d.subscriptions.length?d.subscriptions.map(s=>'<div class="item"><strong>'+escapeHtml(s.productName||'Subscription')+'</strong><span class="muted">'+escapeHtml(s.status||'')+'</span></div>').join(''):'<p>No subscriptions found.</p>';if(d.access==='inactive'){activatePortalTab('portal-billing');return;}
- await loadSeoProjects();await loadMonitoringSettings();await loadAutomationSettings();await loadWorkHistory()}catch(e){if(e.status===401||e.message==='Please sign in again.'){token='';sessionStorage.removeItem(tokenKey);$('signin').classList.remove('hidden');$('account').classList.add('hidden');showMessage('request-message','Your secure sign-in session has expired. Request a new link to continue.',true)}else{showMessage('request-message','We could not load your workspace right now. Your sign-in session has been kept. Please retry in a moment. '+e.message,true)}}}$('request-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/customer/request-link',{method:'POST',body:JSON.stringify({email:$('email').value})});showMessage('request-message','Check your inbox for a single-use sign-in link. It expires in 15 minutes.')}catch(err){showMessage('request-message',err.message,true)}});$('billing').addEventListener('click',async()=>{try{const d=await api('/api/customer/billing-portal',{method:'POST',body:'{}'});location.href=d.url}catch(e){showMessage('account-message',e.message,true)}});$('logout').addEventListener('click',async()=>{try{await api('/api/customer/logout',{method:'POST',body:'{}'})}catch{}token='';sessionStorage.removeItem(tokenKey);location.href='/customer-portal.html'});function renderEcommerceAiReadiness(audit) {
+ await loadSeoProjects();await loadMonitoringSettings();await loadAutomationSettings();await loadWorkHistory()}catch(e){if(e.status===401||e.message==='Please sign in again.'){token='';sessionStorage.removeItem(tokenKey);$('signin').classList.remove('hidden');$('account').classList.add('hidden');showMessage('request-message','Your secure sign-in session has expired. Request a new link to continue.',true)}else{showMessage('request-message','We could not load your workspace right now. Your sign-in session has been kept. Please retry in a moment. '+e.message,true)}}}$('request-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/customer/request-link',{method:'POST',body:JSON.stringify({email:$('email').value})});showMessage('request-message','Check your inbox for a single-use sign-in link. It expires in 15 minutes.')}catch(err){showMessage('request-message',err.message,true)}});$('billing').addEventListener('click',async()=>{try{const d=await api('/api/customer/billing-portal',{method:'POST',body:'{}'});location.href=d.url}catch(e){showMessage('account-message',e.message,true)}});$('logout').addEventListener('click',async()=>{try{await api('/api/customer/logout',{method:'POST',body:'{}'})}catch{}token='';sessionStorage.removeItem(tokenKey);location.href='/customer-portal.html'});// Both audit entry points use the preexisting tenant-scoped background job.
+async function runTechnicalAuditJob(projectId,progress){
+ const started=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/audit-jobs',{method:'POST',body:'{}'});
+ if(!started.jobId)throw new Error('The audit did not return a job ID. Check Agent activity before starting another crawl.');
+ progress('Audit queued. Preparing the website crawl…');
+ const deadline=Date.now()+180000;
+ while(Date.now()<deadline){
+  await new Promise(resolve=>setTimeout(resolve,2000));
+  let status;
+  try{status=await api('/api/customer/seo/audit-jobs/'+encodeURIComponent(started.jobId));}
+  catch(error){
+   if(error.status>=500||error instanceof TypeError){progress('The audit is saved. Reconnecting to check its progress…');continue;}
+   throw error;
+  }
+  if(status.job?.status==='completed'){
+   const result=status.job.result;
+   if(!result?.report?.audit)throw new Error('Audit finished without a returned report. Check View reports.');
+   return result;
+  }
+  if(status.job?.status==='failed')throw new Error(status.job.error||'The background website audit failed.');
+  progress(status.job?.status==='running'?'Website crawl is running. Collecting pages and technical SEO signals…':'Audit queued. Preparing the website crawl…');
+ }
+ throw new Error('The website audit is still running after three minutes. Your job remains saved; check Agent activity or View reports shortly rather than starting another crawl.');
+}
+function renderEcommerceAiReadiness(audit) {
   const readiness=audit?.ecommerceAiReadiness;
   if(!readiness)return '<section class="item"><h3>Ecommerce AI Readiness</h3><p class="muted">Run a new technical audit to collect product and crawler evidence.</p></section>';
   const esc=escapeHtml;
@@ -309,22 +333,28 @@ box.querySelectorAll('[data-hayspear-connection]').forEach(b=>b.addEventListener
   await loadSeoProjects();await loadMonitoringSettings();
  }catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Delete project'}
 }));
-box.querySelectorAll('[data-audit]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.audit)+'/audit',{method:'POST',body:'{}'});showMessage('seo-project-message','Audit completed: '+r.report.audit.pagesCrawled+' pages crawled and '+r.report.audit.issues.length+' findings.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true)}finally{b.disabled=false}}));box.querySelectorAll('[data-full-analysis]').forEach(b=>b.addEventListener('click',async()=>{
+box.querySelectorAll('[data-audit]').forEach(b=>b.addEventListener('click',async()=>{
+ if(b.disabled)return;
+ b.disabled=true;
+ const original=b.textContent;
+ try{
+  b.textContent='Starting audit…';
+  const r=await runTechnicalAuditJob(b.dataset.audit,message=>{
+   b.textContent='Audit running…';
+   showMessage('seo-project-message',message);
+  });
+  showMessage('seo-project-message','Audit completed: '+r.report.audit.pagesCrawled+' pages crawled and '+r.report.audit.issues.length+' findings.');
+  await loadSeoProjects();
+  await loadWorkHistory();
+ }catch(e){showMessage('seo-project-message',e.message,true)}
+ finally{b.disabled=false;b.textContent=original}
+}));box.querySelectorAll('[data-full-analysis]').forEach(b=>b.addEventListener('click',async()=>{
  const project=b.closest('[data-project]'),results=project.querySelector('.project-reports'),projectId=b.dataset.fullAnalysis;
  const original=b.textContent;b.disabled=true;
  const progress=message=>{results.innerHTML='<div class="notice" role="status">'+escapeHtml(message)+'</div>';};
  try{
   progress('Step 1 of 2 · Crawling the website and checking technical SEO…');
-  const started=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/audit-jobs',{method:'POST',body:'{}'});
-  const deadline=Date.now()+180000;let audit=null;
-  while(Date.now()<deadline){
-   await new Promise(resolve=>setTimeout(resolve,2000));
-   const status=await api('/api/customer/seo/audit-jobs/'+encodeURIComponent(started.jobId));
-   if(status.job?.status==='completed'){audit=status.job.result;break;}
-   if(status.job?.status==='failed')throw new Error(status.job.error||'The background website audit failed.');
-   progress(status.job?.status==='running'?'Step 1 of 2 · Website crawl is running. Collecting pages and technical SEO signals…':'Step 1 of 2 · Audit queued. Preparing the website crawl…');
-  }
-  if(!audit)throw new Error('The website audit is still running after three minutes. Your job remains saved; retry View reports shortly rather than starting another crawl.');
+  const audit=await runTechnicalAuditJob(projectId,message=>progress('Step 1 of 2 · '+message));
   const pages=Number(audit.report?.audit?.pagesCrawled)||0,findings=Array.isArray(audit.report?.audit?.issues)?audit.report.audit.issues.length:0;const health=audit.report?.audit?.score||null;const integrations=audit.report?.audit?.integrations||{},gsc=integrations.searchConsole?.available?integrations.searchConsole:null,psi=integrations.pageSpeed?.available?integrations.pageSpeed:null;
   if(!pages)throw new Error('The crawl returned no analyzed pages. Check the website URL, robots.txt, sitemap and crawl errors.');
   progress('Step 2 of 2 · '+pages+' pages reviewed and '+findings+' findings recorded. Building your Growth Plan…');
