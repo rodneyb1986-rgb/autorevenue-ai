@@ -427,4 +427,29 @@ $('customer-work-refresh').addEventListener('click',()=>loadWorkHistory());
 function activatePortalTab(id){const allowed=['portal-overview','seo-workspace','portal-automation','portal-work','portal-service','portal-billing'];if(!allowed.includes(id))id='portal-overview';document.querySelectorAll('[data-portal-tab]').forEach(button=>{const active=button.dataset.portalTab===id;button.classList.toggle('active',active);button.setAttribute('aria-selected',active?'true':'false')});allowed.forEach(viewId=>{const view=$(viewId);if(view)view.hidden=viewId!==id});const target=$(id);if(target)window.scrollTo({top:0});}
 $('export-workspace').addEventListener('click',event=>exportCustomerWorkspace(event.currentTarget));
 document.querySelectorAll('[data-portal-tab]').forEach(button=>button.addEventListener('click',()=>activatePortalTab(button.dataset.portalTab)));
-const magic=params.get('token');if(magic){history.replaceState({},'',location.pathname);api('/api/customer/verify-link',{method:'POST',body:JSON.stringify({token:magic})}).then(d=>{token=d.token;sessionStorage.setItem(tokenKey,token);load()}).catch(e=>showMessage('request-message',e.message,true))}else if(token)load()})();
+// Link previews and prefetches must not consume single-use login tokens.
+const magic=params.get('token');
+if(magic){
+  history.replaceState({},'',location.pathname);
+  params.delete('token');
+  const confirm=$('confirm-signin'),button=$('confirm-signin-button'),form=$('request-form');
+  form.classList.add('hidden');
+  confirm.classList.remove('hidden');
+  button.addEventListener('click',async()=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    button.textContent='Signing in…';
+    try{
+      const d=await api('/api/customer/verify-link',{method:'POST',body:JSON.stringify({token:magic})});
+      token=d.token;
+      sessionStorage.setItem(tokenKey,token);
+      confirm.classList.add('hidden');
+      form.classList.remove('hidden');
+      await load();
+    }catch(e){
+      confirm.classList.add('hidden');
+      form.classList.remove('hidden');
+      showMessage('request-message',e.message+' Request a new secure link to continue.',true);
+    }
+  });
+}else if(token)load()})();
