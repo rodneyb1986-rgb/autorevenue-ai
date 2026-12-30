@@ -17,6 +17,8 @@ const {getSeoTier}=require('./lib/seo-tiers');
 const { buildGrowthPlanMessages } = require('./lib/seo-growth-evidence');
 const {validateHayspearManagerUrl,hayspearSandboxPublishGate}=require('./lib/hayspear-seo-guard');
 const {seoPermission}=require('./lib/seo-automation');
+const { improvementReport } = require('./lib/self-improvement');
+const selfImprovementShadowEnabled = () => process.env.SELF_IMPROVEMENT_SHADOW_ENABLED === 'true';
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:'Keyword Research',searchConsole:'Google Search Console',competitors:'Competitor Intelligence',technical:'Technical SEO',onPage:'On-Page SEO',content:'SEO Content Creator',localLinks:'Local SEO & Backlinks',growth:'Growth Planner',monitoring:'Monitoring & Reporting'});
 const DEFAULT_SEO_AUTOMATION_SETTINGS = Object.freeze({audit:2,keywords:2,searchConsole:2,competitors:2,technical:2,onPage:2,content:2,localLinks:2,growth:2,monitoring:2});
@@ -432,6 +434,25 @@ async function requireAuth(req, res, next) {
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
 
+
+// Advisory only: owner-authenticated, no external requests or workspace writes.
+app.get('/api/admin/self-improvement', requireAuth, limited('self-improvement-read', 10, 60 * 1000), async (req, res) => {
+  if (!storageReady) return res.status(503).json({error:'Workspace storage is not ready.'});
+  try {
+    const report = improvementReport(state.agentTasks || []);
+    const recent = pool ? await pool.query("SELECT completed_at, result FROM autorevenue_ai_jobs WHERE job_type='workspace.self_improvement' AND status='completed' ORDER BY completed_at DESC LIMIT 14") : null;
+    // Only display compact aggregates from the shadow job ledger.
+    const history = (recent?.rows || []).filter(row=>row.result?.report?.mode==='shadow_only').map(row=>({
+      completedAt: row.completed_at, evidenceFingerprint: row.result.report.evidenceFingerprint,
+      status: row.result.report.status, observedClosedTasks: row.result.report.observedClosedTasks,
+      brierGain: row.result.report.brierGain ?? null
+    }));
+    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,history});
+  } catch (error) {
+    console.error('Self-improvement evaluation unavailable:', error.message);
+    return res.status(503).json({error:'Self-improvement evidence is temporarily unavailable.'});
+  }
+});
 
 app.get('/api/admin/logs', requireAuth, limited('admin-logs', 60, 60 * 1000), async (req, res) => {
   const limit = Math.max(1, Math.min(1000, Number.parseInt(req.query.limit, 10) || 500));
@@ -3033,6 +3054,8 @@ async function processDurableScheduledJobs() {
           if (automationCycleRunning) throw new Error('Manual cycle in progress');
           await saveQueue;
           result = await executeSafeInternalTaskPlan(job.payload || {});
+        } else if (job.job_type === 'workspace.self_improvement') {
+          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
         } else if (job.job_type === 'workspace.review') {
           result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         } else if (job.job_type === 'seo.review') {
@@ -3068,6 +3091,7 @@ async function enqueueDurableScheduledJobs() {
       [queue.enqueue('hayspear.search', {}, 'hayspear-search:v2:' + dayBucket + ':' + (state.googleOAuth?.connectedAt || 'service'))] : []),
     queue.enqueue('seo.monitoring',{},'seo-monitoring:'+Math.floor(Date.now()/900000)),
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
+    ...(selfImprovementShadowEnabled() ? [queue.enqueue('workspace.self_improvement', {}, 'workspace-self-improvement:v1:' + dayBucket)] : []),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
     queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
   ]);
