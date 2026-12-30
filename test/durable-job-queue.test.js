@@ -66,3 +66,14 @@ test('rejects invalid job types and missing database pools', async () => {
   const queue = createDurableJobQueue(fakePool());
   await assert.rejects(queue.enqueue('bad type'), /Invalid job type/);
 });
+
+test('completion with a claim rejects the previous attempt even within the same queue', async () => {
+  const pool = fakePool();
+  const queue = createDurableJobQueue(pool);
+  const stale = await queue.claim('worker-a');
+  const current = await queue.claim('worker-a');
+  assert.equal(await queue.complete(stale, { stale: true }), false);
+  assert.equal(await queue.fail(stale, new Error('stale')), false);
+  assert.equal(pool.calls.length, 2);
+  assert.equal(await queue.complete(current, { ok: true }), true);
+});
