@@ -19,6 +19,7 @@ const {validateHayspearManagerUrl,hayspearSandboxPublishGate}=require('./lib/hay
 const {seoPermission}=require('./lib/seo-automation');
 const { improvementReport } = require('./lib/self-improvement');
 const { agentBenchmarkReport } = require('./lib/agent-benchmark');
+const { observeAcceptedPlan, outcomeLearningReport } = require('./lib/agent-outcome-learning');
 const selfImprovementShadowEnabled = () => process.env.SELF_IMPROVEMENT_SHADOW_ENABLED === 'true';
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:'Keyword Research',searchConsole:'Google Search Console',competitors:'Competitor Intelligence',technical:'Technical SEO',onPage:'On-Page SEO',content:'SEO Content Creator',localLinks:'Local SEO & Backlinks',growth:'Growth Planner',monitoring:'Monitoring & Reporting'});
@@ -442,15 +443,17 @@ app.get('/api/admin/self-improvement', requireAuth, limited('self-improvement-re
   try {
     const report = improvementReport(state.agentTasks || []);
     const benchmark = agentBenchmarkReport(state.agentTasks || []);
+    const outcomeLearning = outcomeLearningReport(state.agentTasks || []);
     const recent = pool ? await pool.query("SELECT completed_at, result FROM autorevenue_ai_jobs WHERE job_type='workspace.self_improvement' AND status='completed' ORDER BY completed_at DESC LIMIT 14") : null;
     // Only display compact aggregates from the shadow job ledger.
     const history = (recent?.rows || []).filter(row=>row.result?.report?.mode==='shadow_only').map(row=>({
       completedAt: row.completed_at, evidenceFingerprint: row.result.report.evidenceFingerprint,
       status: row.result.report.status, observedClosedTasks: row.result.report.observedClosedTasks,
       brierGain: row.result.report.brierGain ?? null,
-      benchmarkStatus: row.result.benchmark?.mode==='shadow_only' ? row.result.benchmark.status : null
+      benchmarkStatus: row.result.benchmark?.mode==='shadow_only' ? row.result.benchmark.status : null,
+      outcomeLearningStatus: row.result.outcomeLearning?.mode==='shadow_only' ? row.result.outcomeLearning.status : null
     }));
-    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,benchmark,history});
+    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,benchmark,outcomeLearning,history});
   } catch (error) {
     console.error('Self-improvement evaluation unavailable:', error.message);
     return res.status(503).json({error:'Self-improvement evidence is temporarily unavailable.'});
@@ -2676,11 +2679,16 @@ app.post('/api/agent/tasks/:id/plan',requireAuth,limited('agent-task-plan',10,60
     const prompt='Create a focused work plan for this saved task. Task title: '+task.title+'. Details: '+task.detail+'. Type: '+task.type+'. Return JSON with exactly: operation (string; must be review_workspace_evidence), objective (string), assumptions (array of strings), steps (array of 3-6 objects with step, ownerAction, successCheck, approvalRequired boolean), successMetric (string), target (string), budgetCapUsd (number; default 0), timeboxDays (integer 1-14), risks (array of strings), nextAction (string). Use measurable criteria where possible, but do not invent baseline data. Make the first action achievable without spending money or contacting anyone.';
     const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1400});
     let raw=completion.choices?.[0]?.message?.content?.trim()||'';
+    const originalEnvelope=raw;
     raw=raw.replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'');
     const plan=JSON.parse(raw);
     const validatedPlan=validateAgentPlan(plan);
     const next=structuredClone(state),saved=next.agentTasks.find(x=>x.id===req.params.id),now=new Date().toISOString();
     saved.plan={...validatedPlan,createdAt:now};
+    if(selfImprovementShadowEnabled() && task.type===saved.type && task.requiresApproval===false){
+      const observation=observeAcceptedPlan(saved,plan,validatedPlan,{source:'manual',createdAt:now,fenceRemoved:raw!==originalEnvelope});
+      if(observation)saved.planObservation=observation;
+    }
     saved.updatedAt=now;saved.executionLog=[{at:now,event:'plan_created',status:saved.status,note:'Internal work plan generated; no external actions taken.'},...(saved.executionLog||[])].slice(0,50);
     await saveState(next);await recordAIUsage(completion,'Agent task work plan');
     res.json({ok:true,task:saved});
@@ -2780,12 +2788,18 @@ async function prepareHighestPriorityTaskPlan(tasks) {
   const prompt='Prepare a work plan for this highest-priority saved task. Title: '+task.title+'. Details: '+task.detail+'. Type: '+task.type+'. Return JSON with exactly: operation (string; must be review_workspace_evidence), objective (string), assumptions (array of strings), steps (array of 3-6 objects with step, ownerAction, successCheck, approvalRequired boolean), successMetric (string), target (string), budgetCapUsd (number; must be 0), timeboxDays (integer 1-14), risks (array of strings), nextAction (string). First action must be achievable without spending money or contacting anyone.';
   const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1400});
   let raw=completion.choices?.[0]?.message?.content?.trim()||'';
+  const originalEnvelope=raw;
   raw=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
-  const plan=validateAgentPlan(JSON.parse(raw));
+  const originalPlan=JSON.parse(raw);
+  const plan=validateAgentPlan(originalPlan);
   const next=structuredClone(state),saved=(next.agentTasks||[]).find(item=>item.id===task.id);
   if (!saved || saved.plan || !['New','In progress'].includes(saved.status)) return { prepared:false, reason:'task_changed_before_plan_save' };
   const now=new Date().toISOString();
   saved.plan={...plan,createdAt:now,generatedBy:'scheduled_agent'};
+  if(selfImprovementShadowEnabled() && task.type===saved.type && task.requiresApproval===false){
+    const observation=observeAcceptedPlan(saved,originalPlan,plan,{source:'scheduled',createdAt:now,fenceRemoved:raw!==originalEnvelope});
+    if(observation)saved.planObservation=observation;
+  }
   saved.updatedAt=now;
   saved.executionLog=[{at:now,event:'autonomous_plan_prepared',status:saved.status,note:'Agent prepared a no-spend internal plan. No external action was taken.'},...(saved.executionLog||[])].slice(0,50);
   await saveState(next);
@@ -3058,7 +3072,7 @@ async function processDurableScheduledJobs() {
           await saveQueue;
           result = await executeSafeInternalTaskPlan(job.payload || {});
         } else if (job.job_type === 'workspace.self_improvement') {
-          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || []),benchmark:agentBenchmarkReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
+          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || []),benchmark:agentBenchmarkReport(state.agentTasks || []),outcomeLearning:outcomeLearningReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
         } else if (job.job_type === 'workspace.review') {
           result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         } else if (job.job_type === 'seo.review') {

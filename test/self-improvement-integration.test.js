@@ -4,6 +4,9 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
+const {observeAcceptedPlan}=require('../lib/agent-outcome-learning');
+const {validateAgentPlan}=require('../lib/agent-plan');
+const {fixtures}=require('../lib/agent-benchmark-fixtures');
 const source=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
 const renderFixture=process.env.RENDER_SERVICE_ID==='srv-dcf0n66tlv9c73c0hovg' && process.env.RENDER_SERVICE_NAME==='autorevenue-ai-integration-check';
 const database=process.env.SELF_IMPROVEMENT_INTEGRATION_DATABASE_URL || (renderFixture?process.env.DATABASE_URL:undefined);
@@ -36,6 +39,10 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
    await db.query(ddl.replace('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE'));
  }
  const tasks=syntheticTasks();
+ const wire=fixtures().find(x=>x.id==='valid-minimal').input;
+ const task=tasks[1],createdAt=task.createdAt;
+ task.plan={...validateAgentPlan(wire),createdAt};
+ task.planObservation=observeAcceptedPlan(task,wire,task.plan,{source:'scheduled',createdAt});
  // The module's non-main test export does not start schedulers.
  Object.assign(process.env,{ADMIN_PASSWORD:'isolated-shadow-test-password',SELF_IMPROVEMENT_SHADOW_ENABLED:'false',
    OPENAI_API_KEY:'',OPENAI_MODEL:'',GOOGLE_SERVICE_ACCOUNT_JSON:'',RESEND_API_KEY:'',STRIPE_SECRET_KEY:''});
@@ -58,6 +65,10 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  assert.equal(off.benchmark.baseline.passed,17);assert.equal(off.benchmark.candidate.passed,30);
  assert.equal(off.benchmark.status,'candidate_for_review');assert.equal(off.benchmark.applied,false);
  assert.equal(off.benchmark.modelAccuracyMeasured,false);assert.equal(off.benchmark.promptExecuted,false);assert.equal(off.benchmark.paidApiCalls,0);
+ assert.equal(off.outcomeLearning.coverage.observedPlans,1);assert.equal(off.outcomeLearning.strictCompatible.plans,1);
+ assert.equal(off.outcomeLearning.closedObservedPlans,1);assert.equal(off.outcomeLearning.applied,false);
+ assert.equal(off.outcomeLearning.modelAccuracyMeasured,false);assert.equal(off.outcomeLearning.candidatePromptExecuted,false);assert.equal(off.outcomeLearning.paidApiCalls,0);
+ assert.doesNotMatch(JSON.stringify(off.outcomeLearning),/planFingerprint|fixture-1|internal-fixture-title|synthetic fixture/);
  assert.doesNotMatch(JSON.stringify(off),/internal-fixture-title|synthetic fixture|fixture-0/);
  await enqueueDurableScheduledJobs();
  let num=await db.query("SELECT count(*)::int AS count FROM pg_temp.autorevenue_ai_jobs WHERE job_type='workspace.self_improvement'");
@@ -77,6 +88,8 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  assert.equal(report.schedulerEnabled,true);assert.equal(report.history.length,1);
  assert.equal(report.history[0].evidenceFingerprint,job.result.report.evidenceFingerprint);
  assert.equal(report.history[0].benchmarkStatus,'candidate_for_review');
+ assert.equal(job.result.outcomeLearning.coverage.observedPlans,1);assert.equal(job.result.outcomeLearning.closedObservedPlans,1);
+ assert.equal(report.history[0].outcomeLearningStatus,'insufficient_evidence');
  // Disabling after enqueue is still effective when the worker claims a queued job.
  process.env.SELF_IMPROVEMENT_SHADOW_ENABLED='false';
  await db.query("INSERT INTO pg_temp.autorevenue_ai_jobs (job_type,dedupe_key,status,run_at) VALUES ('workspace.self_improvement','fixture-tomorrow','queued',now())");
@@ -101,7 +114,7 @@ test('dashboard evaluation shows candidate and handles errors using text only',a
  const run=vm.runInNewContext(js.slice(start,end)+'\nrefreshSelfImprovement',{$,api:async endpoint=>{
    assert.equal(endpoint,'/api/admin/self-improvement');
    if(fail)throw Error('fixture failure');
-   return {report:{status:'candidate_for_prospective_test',observedClosedTasks:100,baselineBrier:.25,candidateBrier:.12,nextAction:'review'},schedulerEnabled:true,benchmark:{mode:'shadow_only',status:'candidate_for_review',baseline:{passed:17,total:30},candidate:{passed:30,total:30},observed:{candidateAccepted:2,withSavedPlan:3}},history:[{benchmarkStatus:'candidate_for_review'}]};
+   return {report:{status:'candidate_for_prospective_test',observedClosedTasks:100,baselineBrier:.25,candidateBrier:.12,nextAction:'review'},schedulerEnabled:true,benchmark:{mode:'shadow_only',status:'candidate_for_review',baseline:{passed:17,total:30},candidate:{passed:30,total:30},observed:{candidateAccepted:2,withSavedPlan:3}},outcomeLearning:{mode:'shadow_only',status:'insufficient_evidence',coverage:{observedPlans:4,legacyOrUnmatched:6},strictCompatible:{plans:3},closedObservedPlans:1,observed:{maturedUnresolved:2},suggestions:[],nextAction:'Collect evidence.'},history:[{benchmarkStatus:'candidate_for_review',outcomeLearningStatus:'insufficient_evidence'}]};
  }});
  await run();
  assert.match($('#improvement-status').textContent,/Candidate eligible/);
@@ -113,9 +126,14 @@ test('dashboard evaluation shows candidate and handles errors using text only',a
  assert.equal($('#benchmark-candidate').textContent,'30/30');
  assert.equal($('#benchmark-observed').textContent,'2/3');
  assert.match($('#benchmark-status').textContent,/1 saved daily benchmarks.*model accuracy not measured/);
+ assert.equal($('#learning-observed').textContent,'4');assert.equal($('#learning-compatible').textContent,'3/4');
+ assert.equal($('#learning-closed').textContent,'1');assert.equal($('#learning-matured').textContent,'2');
+ assert.match($('#learning-status').textContent,/6 historical or unmatched plans; 1 saved daily outcome evaluations/);
+ assert.match($('#learning-candidates').textContent,/No candidate executed/);
  assert.equal($('#improvement-refresh').disabled,false);
  fail=true;await run();assert.match($('#improvement-status').textContent,/unavailable/);
  assert.equal($('#improvement-candidate').textContent,'—');
  assert.equal($('#benchmark-candidate').textContent,'—');
+ assert.equal($('#learning-observed').textContent,'—');assert.equal($('#learning-candidates').textContent,'—');
  assert.equal($('#improvement-refresh').disabled,false);
 });
