@@ -17,6 +17,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: autorevenue_ai_integration_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d autorevenue_ai_integration_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -30,5 +44,8 @@ jobs:
         run: node --check server.js
       - name: Check browser script syntax
         run: node --check public/app.js
-      - name: Run unit tests
+      - name: Run unit and isolated database tests
+        env:
+          WORKER_INTEGRATION_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/autorevenue_ai_integration_db
+          SELF_IMPROVEMENT_INTEGRATION_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/autorevenue_ai_integration_db
         run: npm test

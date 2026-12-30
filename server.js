@@ -3433,6 +3433,6 @@ async function ensureSeoServiceProducts() {
   // Keep deployment additive. Do not reserialize unrelated customer state on startup.
   if(changed) state.products=next.products;
 }
-if(require.main!==module) module.exports={app,processDurableJobQueue:processDurableScheduledJobs,useTestDatabase(db){pool=db;storageReady=true;}};
+if(require.main!==module) module.exports={app,processDurableJobQueue:processDurableScheduledJobs,enqueueDurableScheduledJobs,useTestDatabase(db,fixtureTasks){pool=db;storageReady=true;if(Array.isArray(fixtureTasks))state.agentTasks=structuredClone(fixtureTasks);}};
 else initStorage().then(async () => { await ensureSeoServiceProducts(); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); if(process.env.RENDER_SERVICE_NAME!=='autorevenue-ai-integration-check')startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });
