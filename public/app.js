@@ -422,7 +422,8 @@ async function refreshSelfImprovement(){
  button.disabled=true;status.textContent='Evaluating saved evidence…';
  for(const id of ['evidence','baseline','candidate','schedule'])$('#improvement-'+id).textContent='—';
  $('#improvement-result').textContent='';$('#improvement-history').textContent='';
- for(const id of ['baseline','candidate','observed','status'])$('#benchmark-'+id).textContent='—';
+ for(const id of ['baseline','candidate','observed','status']){const el=$('#benchmark-'+id);if(el)el.textContent='—';}
+ for(const id of ['observed','compatible','closed','matured','status','candidates']){const el=$('#learning-'+id);if(el)el.textContent='—';}
  try{
   const data=await api('/api/admin/self-improvement'),r=data.report||{};
   const labels={insufficient_evidence:'More evidence needed',retain_baseline:'Keep baseline',candidate_for_prospective_test:'Candidate eligible for prospective test'};
@@ -441,6 +442,18 @@ async function refreshSelfImprovement(){
    $('#benchmark-observed').textContent=Number.isFinite(b.observed?.candidateAccepted)&&Number.isFinite(b.observed?.withSavedPlan)?b.observed.candidateAccepted+'/'+b.observed.withSavedPlan:'—';
    const saved=(data.history||[]).filter(x=>x.benchmarkStatus).length;
    $('#benchmark-status').textContent=(b.status==='candidate_for_review'?'Candidate eligible for owner review.':'Keep baseline.')+' '+saved+' saved daily benchmarks in recent history. Synthetic contract tests only; model accuracy not measured. Prompt draft not executed; no changes applied.';
+  }
+  const l=data.outcomeLearning;
+  const setLearning=(id,value)=>{const el=$('#learning-'+id);if(el)el.textContent=value;};
+  if(l?.mode==='shadow_only'){
+   const n=x=>Number.isFinite(x)?String(x):'—';
+   setLearning('observed',n(l.coverage?.observedPlans));
+   setLearning('compatible',n(l.strictCompatible?.plans)+'/'+n(l.coverage?.observedPlans));
+   setLearning('closed',n(l.closedObservedPlans));
+   setLearning('matured',n(l.observed?.maturedUnresolved));
+   const history=(data.history||[]).filter(x=>x.outcomeLearningStatus).length;
+   setLearning('status',(labels[l.status]||'Evaluation unavailable')+' · '+n(l.coverage?.legacyOrUnmatched)+' historical or unmatched plans; '+history+' saved daily outcome evaluations. Accepted saved outputs only; completion is not business success.');
+   setLearning('candidates',(Array.isArray(l.suggestions)&&l.suggestions.length?l.suggestions.map(x=>x.reason).join(' '):l.nextAction||'Collect more evidence.')+' No candidate executed; no changes applied.');
   }
  }catch(error){status.textContent='Evaluation unavailable: '+error.message;}
  finally{button.disabled=false;}
