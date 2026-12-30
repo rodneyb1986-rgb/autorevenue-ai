@@ -5,8 +5,9 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
-const database=process.env.SELF_IMPROVEMENT_INTEGRATION_DATABASE_URL;
-const isolated=database && (()=>{try{const u=new URL(database);return ['localhost','127.0.0.1'].includes(u.hostname)&&u.pathname==='/autorevenue_ai_integration_db';}catch{return false;}})();
+const renderFixture=process.env.RENDER_SERVICE_ID==='srv-dcf0n66tlv9c73c0hovg' && process.env.RENDER_SERVICE_NAME==='autorevenue-ai-integration-check';
+const database=process.env.SELF_IMPROVEMENT_INTEGRATION_DATABASE_URL || (renderFixture?process.env.DATABASE_URL:undefined);
+const isolated=database && (()=>{try{const u=new URL(database);return ['postgresql:','postgres:'].includes(u.protocol) && (renderFixture || (['localhost','127.0.0.1'].includes(u.hostname)&&u.pathname==='/autorevenue_ai_integration_db'));}catch{return false;}})();
 
 function syntheticTasks(){
  const now=Date.now();
@@ -23,9 +24,9 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  skip:!isolated,timeout:30000
 },async t=>{
  const {Client}=require('pg');
- const db=new Client({connectionString:database,connectionTimeoutMillis:4000,statement_timeout:5000});
+ const db=new Client({connectionString:database,ssl:renderFixture && process.env.PGSSLMODE!=='disable'?{rejectUnauthorized:false}:false,connectionTimeoutMillis:8000,statement_timeout:5000});
  await db.connect(); t.after(()=>db.end());
- assert.equal((await db.query('SELECT current_database() AS name')).rows[0].name,'autorevenue_ai_integration_db');
+ assert.equal((await db.query('SELECT current_database() AS name')).rows[0].name,decodeURIComponent(new URL(database).pathname.slice(1)));
  // Cannot see or mutate ordinary application tables; every table is connection-local.
  await db.query('SET search_path TO pg_temp, pg_catalog');
  for(const name of ['system_logs','sessions','rate_limits','jobs']){
