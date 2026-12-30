@@ -416,6 +416,36 @@ function renderAgentSnapshot(snapshot,lastRun){
  $('#agent-priority-detail').textContent=top?top.detail:'The current review found no delivery issues or pending approvals. Review opportunities to choose a growth experiment.';
  $('#agent-work-queue').innerHTML=byUrgency.length?byUrgency.slice(0,12).map((task,i)=>'<article class="agent-task"><span class="agent-task-rank">'+(i+1)+'</span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.detail)+'</p><small>'+esc(String(task.type||'review').replaceAll('_',' '))+' · '+esc(task.priorityBand||'Unscored')+' priority ('+(Number(task.priorityScore)||0)+'/100) · Impact: '+esc(task.impact||'To assess')+' · Effort: '+esc(task.effort||'To assess')+' · Risk: '+esc(task.risk||'Review required')+'</small></div></article>').join(''):'<div class="empty">No action items found in this review. Check Opportunity Finder for the next growth experiment.</div>';
 }
+async function refreshSelfImprovement(){
+ const button=$('#improvement-refresh'),status=$('#improvement-status');
+ if(!button||!status)return;
+ button.disabled=true;status.textContent='Evaluating saved evidence…';
+ for(const id of ['evidence','baseline','candidate','schedule'])$('#improvement-'+id).textContent='—';
+ $('#improvement-result').textContent='';$('#improvement-history').textContent='';
+ for(const id of ['baseline','candidate','observed','status'])$('#benchmark-'+id).textContent='—';
+ try{
+  const data=await api('/api/admin/self-improvement'),r=data.report||{};
+  const labels={insufficient_evidence:'More evidence needed',retain_baseline:'Keep baseline',candidate_for_prospective_test:'Candidate eligible for prospective test'};
+  status.textContent=(labels[r.status]||'Evaluation unavailable')+' · Shadow only; no changes applied.';
+  $('#improvement-evidence').textContent=Number.isFinite(r.observedClosedTasks)?String(r.observedClosedTasks):'—';
+  $('#improvement-baseline').textContent=Number.isFinite(r.baselineBrier)?r.baselineBrier.toFixed(4):'—';
+  $('#improvement-candidate').textContent=Number.isFinite(r.candidateBrier)?r.candidateBrier.toFixed(4):'—';
+  $('#improvement-schedule').textContent=data.schedulerEnabled?'Enabled':'Disabled';
+  $('#improvement-result').textContent=(r.reason||r.nextAction||'')+' Error scores are retrospective; lower is better. Completion is not revenue.';
+  $('#improvement-history').textContent=(data.history||[]).length+' saved daily evaluations in recent history. No external actions or paid AI calls.';
+  const b=data.benchmark;
+  if(b?.mode==='shadow_only'){
+   const score=x=>Number.isFinite(x?.passed)&&Number.isFinite(x?.total)?x.passed+'/'+x.total:'—';
+   $('#benchmark-baseline').textContent=score(b.baseline);
+   $('#benchmark-candidate').textContent=score(b.candidate);
+   $('#benchmark-observed').textContent=Number.isFinite(b.observed?.candidateAccepted)&&Number.isFinite(b.observed?.withSavedPlan)?b.observed.candidateAccepted+'/'+b.observed.withSavedPlan:'—';
+   const saved=(data.history||[]).filter(x=>x.benchmarkStatus).length;
+   $('#benchmark-status').textContent=(b.status==='candidate_for_review'?'Candidate eligible for owner review.':'Keep baseline.')+' '+saved+' saved daily benchmarks in recent history. Synthetic contract tests only; model accuracy not measured. Prompt draft not executed; no changes applied.';
+  }
+ }catch(error){status.textContent='Evaluation unavailable: '+error.message;}
+ finally{button.disabled=false;}
+}
+$('#improvement-refresh')?.addEventListener('click',refreshSelfImprovement);
 async function refreshAgentStatus(){
  const result=await api('/api/automation/status');
  let worker=null;
