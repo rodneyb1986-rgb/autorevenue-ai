@@ -422,6 +422,7 @@ async function refreshSelfImprovement(){
  button.disabled=true;status.textContent='Evaluating saved evidence…';
  for(const id of ['evidence','baseline','candidate','schedule'])$('#improvement-'+id).textContent='—';
  $('#improvement-result').textContent='';$('#improvement-history').textContent='';
+ for(const id of ['baseline','candidate','observed','status'])$('#benchmark-'+id).textContent='—';
  try{
   const data=await api('/api/admin/self-improvement'),r=data.report||{};
   const labels={insufficient_evidence:'More evidence needed',retain_baseline:'Keep baseline',candidate_for_prospective_test:'Candidate eligible for prospective test'};
@@ -432,6 +433,15 @@ async function refreshSelfImprovement(){
   $('#improvement-schedule').textContent=data.schedulerEnabled?'Enabled':'Disabled';
   $('#improvement-result').textContent=(r.reason||r.nextAction||'')+' Error scores are retrospective; lower is better. Completion is not revenue.';
   $('#improvement-history').textContent=(data.history||[]).length+' saved daily evaluations in recent history. No external actions or paid AI calls.';
+  const b=data.benchmark;
+  if(b?.mode==='shadow_only'){
+   const score=x=>Number.isFinite(x?.passed)&&Number.isFinite(x?.total)?x.passed+'/'+x.total:'—';
+   $('#benchmark-baseline').textContent=score(b.baseline);
+   $('#benchmark-candidate').textContent=score(b.candidate);
+   $('#benchmark-observed').textContent=Number.isFinite(b.observed?.candidateAccepted)&&Number.isFinite(b.observed?.withSavedPlan)?b.observed.candidateAccepted+'/'+b.observed.withSavedPlan:'—';
+   const saved=(data.history||[]).filter(x=>x.benchmarkStatus).length;
+   $('#benchmark-status').textContent=(b.status==='candidate_for_review'?'Candidate eligible for owner review.':'Keep baseline.')+' '+saved+' saved daily benchmarks in recent history. Synthetic contract tests only; model accuracy not measured. Prompt draft not executed; no changes applied.';
+  }
  }catch(error){status.textContent='Evaluation unavailable: '+error.message;}
  finally{button.disabled=false;}
 }

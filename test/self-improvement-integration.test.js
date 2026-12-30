@@ -55,6 +55,9 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  res=await request(endpoint,token);assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
  const off=await res.json();assert.equal(off.schedulerEnabled,false);assert.equal(off.report.status,'candidate_for_prospective_test');
  assert.equal(off.report.applied,false);assert.equal(off.report.paidApiCalls,0);
+ assert.equal(off.benchmark.baseline.passed,17);assert.equal(off.benchmark.candidate.passed,30);
+ assert.equal(off.benchmark.status,'candidate_for_review');assert.equal(off.benchmark.applied,false);
+ assert.equal(off.benchmark.modelAccuracyMeasured,false);assert.equal(off.benchmark.promptExecuted,false);assert.equal(off.benchmark.paidApiCalls,0);
  assert.doesNotMatch(JSON.stringify(off),/internal-fixture-title|synthetic fixture|fixture-0/);
  await enqueueDurableScheduledJobs();
  let num=await db.query("SELECT count(*)::int AS count FROM pg_temp.autorevenue_ai_jobs WHERE job_type='workspace.self_improvement'");
@@ -69,9 +72,11 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  const job=(await db.query("SELECT * FROM pg_temp.autorevenue_ai_jobs WHERE job_type='workspace.self_improvement'")).rows[0];
  assert.equal(job.status,'completed');assert.equal(job.result.report.evidenceFingerprint,off.report.evidenceFingerprint);
  assert.equal(job.result.report.applied,false);assert.equal(job.result.report.externalActions,0);
+ assert.equal(job.result.benchmark.fixtureFingerprint,off.benchmark.fixtureFingerprint);assert.equal(job.result.benchmark.applied,false);
  const report=await (await request(endpoint,token)).json();
  assert.equal(report.schedulerEnabled,true);assert.equal(report.history.length,1);
  assert.equal(report.history[0].evidenceFingerprint,job.result.report.evidenceFingerprint);
+ assert.equal(report.history[0].benchmarkStatus,'candidate_for_review');
  // Disabling after enqueue is still effective when the worker claims a queued job.
  process.env.SELF_IMPROVEMENT_SHADOW_ENABLED='false';
  await db.query("INSERT INTO pg_temp.autorevenue_ai_jobs (job_type,dedupe_key,status,run_at) VALUES ('workspace.self_improvement','fixture-tomorrow','queued',now())");
@@ -96,7 +101,7 @@ test('dashboard evaluation shows candidate and handles errors using text only',a
  const run=vm.runInNewContext(js.slice(start,end)+'\nrefreshSelfImprovement',{$,api:async endpoint=>{
    assert.equal(endpoint,'/api/admin/self-improvement');
    if(fail)throw Error('fixture failure');
-   return {report:{status:'candidate_for_prospective_test',observedClosedTasks:100,baselineBrier:.25,candidateBrier:.12,nextAction:'review'},schedulerEnabled:true,history:[{}]};
+   return {report:{status:'candidate_for_prospective_test',observedClosedTasks:100,baselineBrier:.25,candidateBrier:.12,nextAction:'review'},schedulerEnabled:true,benchmark:{mode:'shadow_only',status:'candidate_for_review',baseline:{passed:17,total:30},candidate:{passed:30,total:30},observed:{candidateAccepted:2,withSavedPlan:3}},history:[{benchmarkStatus:'candidate_for_review'}]};
  }});
  await run();
  assert.match($('#improvement-status').textContent,/Candidate eligible/);
@@ -104,8 +109,13 @@ test('dashboard evaluation shows candidate and handles errors using text only',a
  assert.equal($('#improvement-baseline').textContent,'0.2500');
  assert.equal($('#improvement-candidate').textContent,'0.1200');
  assert.equal($('#improvement-schedule').textContent,'Enabled');
+ assert.equal($('#benchmark-baseline').textContent,'17/30');
+ assert.equal($('#benchmark-candidate').textContent,'30/30');
+ assert.equal($('#benchmark-observed').textContent,'2/3');
+ assert.match($('#benchmark-status').textContent,/1 saved daily benchmarks.*model accuracy not measured/);
  assert.equal($('#improvement-refresh').disabled,false);
  fail=true;await run();assert.match($('#improvement-status').textContent,/unavailable/);
  assert.equal($('#improvement-candidate').textContent,'—');
+ assert.equal($('#benchmark-candidate').textContent,'—');
  assert.equal($('#improvement-refresh').disabled,false);
 });

@@ -18,6 +18,7 @@ const { buildGrowthPlanMessages } = require('./lib/seo-growth-evidence');
 const {validateHayspearManagerUrl,hayspearSandboxPublishGate}=require('./lib/hayspear-seo-guard');
 const {seoPermission}=require('./lib/seo-automation');
 const { improvementReport } = require('./lib/self-improvement');
+const { agentBenchmarkReport } = require('./lib/agent-benchmark');
 const selfImprovementShadowEnabled = () => process.env.SELF_IMPROVEMENT_SHADOW_ENABLED === 'true';
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:'Keyword Research',searchConsole:'Google Search Console',competitors:'Competitor Intelligence',technical:'Technical SEO',onPage:'On-Page SEO',content:'SEO Content Creator',localLinks:'Local SEO & Backlinks',growth:'Growth Planner',monitoring:'Monitoring & Reporting'});
@@ -440,14 +441,16 @@ app.get('/api/admin/self-improvement', requireAuth, limited('self-improvement-re
   if (!storageReady) return res.status(503).json({error:'Workspace storage is not ready.'});
   try {
     const report = improvementReport(state.agentTasks || []);
+    const benchmark = agentBenchmarkReport(state.agentTasks || []);
     const recent = pool ? await pool.query("SELECT completed_at, result FROM autorevenue_ai_jobs WHERE job_type='workspace.self_improvement' AND status='completed' ORDER BY completed_at DESC LIMIT 14") : null;
     // Only display compact aggregates from the shadow job ledger.
     const history = (recent?.rows || []).filter(row=>row.result?.report?.mode==='shadow_only').map(row=>({
       completedAt: row.completed_at, evidenceFingerprint: row.result.report.evidenceFingerprint,
       status: row.result.report.status, observedClosedTasks: row.result.report.observedClosedTasks,
-      brierGain: row.result.report.brierGain ?? null
+      brierGain: row.result.report.brierGain ?? null,
+      benchmarkStatus: row.result.benchmark?.mode==='shadow_only' ? row.result.benchmark.status : null
     }));
-    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,history});
+    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,benchmark,history});
   } catch (error) {
     console.error('Self-improvement evaluation unavailable:', error.message);
     return res.status(503).json({error:'Self-improvement evidence is temporarily unavailable.'});
@@ -3055,7 +3058,7 @@ async function processDurableScheduledJobs() {
           await saveQueue;
           result = await executeSafeInternalTaskPlan(job.payload || {});
         } else if (job.job_type === 'workspace.self_improvement') {
-          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
+          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || []),benchmark:agentBenchmarkReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
         } else if (job.job_type === 'workspace.review') {
           result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         } else if (job.job_type === 'seo.review') {
