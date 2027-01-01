@@ -3,6 +3,16 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const m=require('../lib/seo-membership');
 const source=fs.readFileSync(require.resolve('../server'),'utf8');
+// Only opt in to the existing isolated, loopback GitHub Actions service.
+// Node runs this test file in its own child process. Never replace a deployed database.
+if (process.env.GITHUB_ACTIONS==='true' && !process.env.RENDER && !process.env.DATABASE_URL &&
+    !process.env.RENDER_SERVICE_NAME && process.env.WORKER_INTEGRATION_DATABASE_URL) {
+  const fixture=new URL(process.env.WORKER_INTEGRATION_DATABASE_URL);
+  if(fixture.protocol!=='postgresql:' || fixture.hostname!=='127.0.0.1' ||
+     fixture.port!=='5432' || fixture.username!=='fixture' || fixture.search || fixture.hash ||
+     fixture.pathname!=='/autorevenue_ai_integration_db') throw new Error('Expected the local CI fixture database');
+  Object.assign(process.env,{DATABASE_URL:fixture.href,PGSSLMODE:'disable',RENDER_SERVICE_NAME:'autorevenue-ai-integration-check'});
+}
 test('SEO Super Agent registration, background audit, report isolation and expiry',{
   skip:!process.env.DATABASE_URL || process.env.RENDER_SERVICE_NAME!=='autorevenue-ai-integration-check',timeout:30000
 },async t=>{
