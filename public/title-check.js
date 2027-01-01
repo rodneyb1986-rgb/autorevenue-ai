@@ -19,5 +19,27 @@ document.getElementById('title-check').addEventListener('submit', event => {
     'All search words appear. Check that the title reads naturally and distinguishes this page from similar offers.');
   if (Array.from(title).length > 60) tips.push('The title may be cut short. Move the most specific details to the front.');
   tips.push('This is a text preview. Search engines may show a different title.');
+  const parts = title.split(/\s+[|–—-]\s+/);
+  const brand = parts.length > 1 ? parts.at(-1) : '';
+  const draft = phrase.charAt(0).toUpperCase() + phrase.slice(1) +
+    (brand && !phrase.toLowerCase().includes(brand.toLowerCase()) ? ' | ' + brand : '');
   output.replaceChildren(preview, tips.join('\n'));
+  if (missing.length && draft.length <= 180 && output.append) {
+    const label = document.createElement('p');
+    label.textContent = 'Example to edit · ' + Array.from(draft).length + ' characters. Verify the wording and keep important model or location details.';
+    const result = document.createElement('strong');
+    result.textContent = draft;
+    const button = document.createElement('button');
+    button.className = 'btn';
+    button.type = 'button';
+    button.textContent = 'Edit this example';
+    button.addEventListener('click', () => {
+      const input = document.getElementById('page-title');
+      input.value = draft;
+      input.focus();
+      output.textContent = 'Edit the example above and check again. Your original title was “' + title + '”.';
+    });
+    output.append(label, result, button);
+  }
 });
+
