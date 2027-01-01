@@ -76,6 +76,13 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
  .hayspear-catalog .table-wrap td:nth-child(6) .btn{display:block;width:100%;margin:4px 0;white-space:normal}
 }
 
+.work-overview{grid-column:1/-1;border-left:3px solid var(--cyan)}
+.issue-browser{overflow-wrap:anywhere;padding:12px 0}
+.issue-browser summary{cursor:pointer;color:var(--cyan);padding:9px 0;font-weight:700}
+.issue-tools{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
+.issue-tools input,.issue-tools select{width:100%;min-width:0}
+.audit-change,#report-warning{padding:12px;border-left:3px solid var(--cyan);background:var(--panel2)}
+.issue-browser [hidden],#report-warning[hidden]{display:none}
 </style>
 <style>
 [hidden]{display:none!important}
@@ -102,11 +109,14 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
 <button type="button" class="btn secondary" id="begin-project" hidden>Add your first website</button>
 <p id="upgrade-message" role="status"></p></section>
 <section class="card hero"><div><div class="eyebrow">YOUR SEO SERVICE · CUSTOMER DASHBOARD</div><h1>SEO Super Agent</h1><p>See what’s been reviewed, what needs attention and what comes next. Your reports and recommendations stay private to your account.</p><span class="tag">PRIVATE CLIENT PORTAL</span></div><div class="hero-side"><div><span class="muted">SIGNED IN AS</span><strong id="account-email"></strong></div><button class="btn secondary" id="logout" type="button">Sign out</button></div></section>
-<div class="metrics" aria-label="Your service at a glance"><div class="metric"><span>Website projects</span><strong id="portal-sites-count">0</strong><span>Sites in your workspace</span></div><div class="metric"><span>Reports & reviews</span><strong id="portal-reports-count">0</strong><span>Saved to your account</span></div><div class="metric"><span>Issues identified</span><strong id="portal-findings-count">0</strong><span>Across completed audits</span></div><div class="metric"><span>Growth actions</span><strong id="portal-actions-count">0</strong><span>Recommendations to work through</span></div></div>
+<div class="metrics" aria-label="Your service at a glance"><div class="metric"><span>Website projects</span><strong id="portal-sites-count">0</strong><span>Sites in your workspace</span></div><div class="metric"><span>Reports & reviews</span><strong id="portal-reports-count">0</strong><span>Saved to your account</span></div><div class="metric"><span>Latest findings</span><strong id="portal-findings-count">0</strong><span>Latest audit per site</span></div><div class="metric"><span>Growth actions</span><strong id="portal-actions-count">0</strong><span>Latest plan per site</span></div></div>
+<p role="alert" id="report-warning" hidden>Some reports could not load. Refresh the page before relying on the totals or next steps.</p>
 <nav class="portal-nav" aria-label="Customer portal sections" role="tablist"><button type="button" class="portal-tab active" data-portal-tab="portal-overview" role="tab" aria-selected="true">Overview</button><button type="button" class="portal-tab" data-portal-tab="seo-workspace" role="tab" aria-selected="false">Websites & reports</button><button type="button" class="portal-tab" data-portal-tab="portal-work" role="tab" aria-selected="false">Work history</button><button type="button" class="portal-tab" data-portal-tab="portal-automation" role="tab" aria-selected="false">AI controls</button><button type="button" class="portal-tab" data-portal-tab="portal-service" role="tab" aria-selected="false">Your service</button><button type="button" class="portal-tab" data-portal-tab="portal-billing" role="tab" aria-selected="false">Orders & billing</button></nav>
 <section class="split portal-view" id="portal-overview" role="tabpanel">
+<div class="card work-overview"><div class="panel-head"><h2>Agent activity</h2><button type="button" class="btn secondary" id="overview-refresh">Refresh activity</button></div>
+<p role="status" id="work-summary">Checking activity…</p><button class="btn" type="button" id="view-work">View work history</button></div>
 <div class="card"><div class="panel-head"><h2>Your next steps</h2><span class="tag">GUIDED</span></div><div class="step-list" id="portal-next-steps"><div class="step"><span class="step-no">1</span><div><strong>Add your website</strong><small>Create a project so reports and recommendations have a home.</small></div></div><div class="step"><span class="step-no">2</span><div><strong>Run your first review</strong><small>Check technical SEO and see what needs attention.</small></div></div><div class="step"><span class="step-no">3</span><div><strong>Build your growth plan</strong><small>Turn findings into prioritized actions you can review and approve.</small></div></div></div><p class="footnote">Progress updates as you complete work in your portal.</p></div>
-<div class="card"><div class="panel-head"><h2>Recent activity</h2><span class="tag">LIVE FROM YOUR REPORTS</span></div><div id="portal-activity"><div class="empty">Your project activity will appear here after your first report.</div></div></div>
+<div class="card"><div class="panel-head"><h2>Recent activity</h2><span class="tag">SAVED REPORTS</span></div><div id="portal-activity"><div class="empty">Your project activity will appear here after your first report.</div></div></div>
 </section>
 <section class="card portal-view" id="seo-workspace" role="tabpanel" hidden><div class="panel-head"><div><div class="eyebrow">YOUR WORKSPACE</div><h2>Websites, reports & recommendations</h2><p class="muted">Manage projects, run reviews, and work through recommendations with clear approval steps.</p><a href="/seo-agent-guide.html" target="_blank" rel="noopener">Read the SEO Super Agent guide →</a></div><span class="tag">SEO WORKSPACE</span></div>
 <div class="actions" style="margin:12px 0"><button class="btn secondary" id="export-workspace" type="button">Download my workspace data</button><span class="muted">Export your account details, website projects and saved reports.</span></div><div id="workspace-export-status" class="notice hidden" role="status" aria-live="polite"></div>
@@ -150,5 +160,6 @@ label{display:block;margin:14px 0 6px;color:#dce8f7;font-size:12px;font-weight:7
 <div id="account-message" class="notice hidden" role="status"></div>
 </section>
 </main>
-<script src="/customer-portal.js?v=20261223-baseline" defer></script>
+<script src="/customer-portal.js?v=20270101-insights" defer></script>
 </body></html>
+
