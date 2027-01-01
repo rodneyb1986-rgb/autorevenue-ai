@@ -104,7 +104,77 @@ async function load(){try{const d=await api('/api/customer/account');$('signin')
   }).join('')+
   '<p class="muted">The deployment day is excluded. Missing rows or restricted metrics are shown as unavailable. Purchase data depends on GA4 tagging and uses the property’s currency and time zone. Before-and-after differences can reflect seasonality and other changes.</p></div>';
 }
+function reportAudit(report){
+ const data=report?.payload?.audit||report?.payload;
+ return Array.isArray(data?.issues)?data:null;
+}
+function latestReports(reports){
+ const ordered=[...reports].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
+ return {audits:ordered.filter(reportAudit),plan:ordered.find(r=>r.report_type==='growth_plan')};
+}
+function compareAudits(reports){
+ const [now,then]=latestReports(reports).audits;
+ if(!then)return '';
+ const a=reportAudit(now),b=reportAudit(then);
+ const delta=a.issues.length-b.issues.length;
+ return '<p class="audit-change">Compared with '+escapeHtml(new Date(then.created_at).toLocaleDateString())+
+  ' · '+(delta===0?'Same number of findings':Math.abs(delta)+(delta>0?' more':' fewer')+' findings')+
+  ' · Pages crawled '+escapeHtml(b.pagesCrawled??'unknown')+' → '+escapeHtml(a.pagesCrawled??'unknown')+
+  '. Changes in coverage can affect totals. Verify fixes on the same pages.</p>';
+}
+const repairTips=new Map(Object.entries({
+ missing_title:'Write a unique page title that names the product or service and one distinguishing detail.',
+ missing_h1:'Add a visible main heading that clearly describes this page.',
+ duplicate_title:'Differentiate the titles using product models, service types or locations that apply to each page.',
+ broken_internal_link:'Check the destination and update links on the referring pages. Retest the destination.',
+ noindex:'Confirm the page should appear in search before changing any indexing rules.',
+ missing_meta_description:'Summarize the offer and the next step in a page-specific description.',
+ http_status:'Check the response and correct the destination or server error before recrawling.',
+ orphan_page:'Link from a relevant category or service page if visitors should find this page.',
+ missing_canonical:'Check the preferred URL and declare it if appropriate.',
+ thin_content:'Check whether visitors can answer their main buying question. Avoid adding filler.'
+}));
+function issueList(audit){
+ if(!Array.isArray(audit.issues)||!audit.issues.length)return '';
+ return '<details class="issue-browser"><summary>Review '+audit.issues.length+(audit.issues.length===1?' finding':' findings')+' by priority</summary>'+
+ '<div class="issue-tools"><label>Priority<select><option value="">All priorities</option><option>High</option><option>Medium</option><option>Low</option></select></label>'+
+ '<label>Search findings<input type="search" placeholder="Page, issue or keyword"></label></div>'+
+ '<p role="status" class="muted"></p><div class="issue-rows"></div>'+
+ '<button type="button" class="btn secondary" hidden>Show more findings</button></details>';
+}
+function connectIssues(target,reports){
+ const audits=reports.map(reportAudit).filter(a=>a?.issues.length);
+ target.querySelectorAll('.issue-browser').forEach((panel,index)=>{
+  const priority=panel.querySelector('select'),search=panel.querySelector('input'),more=panel.querySelector('button');
+  const rows=panel.querySelector('.issue-rows'),rank=new Map([['High',1],['Medium',2],['Low',3]]);
+  let matches,shown;
+  function append(){
+   const next=matches.slice(shown,shown+20);
+   rows.insertAdjacentHTML('beforeend',next.map(i=>{
+    const code=String(i.code||'finding');
+    const sources=Array.isArray(i.sourceUrls)?i.sourceUrls:[];
+    return '<article class="item"><strong>'+escapeHtml(i.severity||'Unrated')+' · '+escapeHtml(code.replaceAll('_',' '))+'</strong>'+
+     '<p>'+escapeHtml(i.message)+'</p><p class="muted">'+escapeHtml(i.url||'Page unavailable')+'</p>'+
+     (sources.length?'<details><summary>Referring pages ('+sources.length+')</summary>'+sources.map(u=>'<p>'+escapeHtml(u)+'</p>').join('')+'</details>':'')+
+     (repairTips.has(code)?'<p>'+escapeHtml(repairTips.get(code))+'</p>':'')+'</article>';
+   }).join(''));
+   shown+=next.length;
+   panel.querySelector('[role=status]').textContent=matches.length?'Showing '+shown+' of '+matches.length+' matching findings':'No matching findings. Try another page or priority.';
+   more.hidden=shown>=matches.length;
+  }
+  function filter(){
+   const query=search.value.toLowerCase().trim();
+   matches=audits[index].issues.filter(i=>i&&(!priority.value||priority.value===i.severity)&&
+    [i.code,String(i.code).replaceAll('_',' '),i.url,i.message,i.sourceUrls].join(' ').toLowerCase().includes(query))
+    .sort((a,b)=>(rank.get(a.severity)||4)-(rank.get(b.severity)||4));
+   rows.replaceChildren();shown=0;append();
+  }
+  panel.addEventListener('toggle',()=>{if(panel.open&&!matches)filter()});
+  priority.onchange=search.oninput=filter;more.onclick=append;
+ });
+}
 function renderCustomerSeoReports(reports,projectId){
+const newest=latestReports(reports).audits[0];
 return reports.length ? reports.map(x => {
 const p=x.payload||{};
 if(x.report_type==='seo_page_outcomes')return renderSeoOutcomes(p);
@@ -131,7 +201,7 @@ return '<div class="item"><h3>Read-only SEO validation</h3><span class="muted">'
  (pages.some(page=>page.status>=200&&page.status<300)?'<details><summary>Compare page outcomes</summary><form data-seo-outcomes data-source-validation="'+escapeHtml(x.id)+'" data-project-id="'+escapeHtml(projectId)+'"><label>Deployment date<input name="deployedOn" type="date" required></label><label>What went live?<input name="deploymentNote" maxlength="300" required></label><label>Days per period<select name="days"><option value="28">28 days</option><option value="14">14 days</option><option value="7">7 days</option></select></label><label>GA4 property ID (optional)<input name="analyticsPropertyId" inputmode="numeric" maxlength="20" pattern="[0-9]+"></label><p class="muted">Connect Google Analytics for purchase metrics. The matched periods exclude the deployment day.</p><button class="btn" type="submit">Save outcome report</button><p role="status" data-outcome-status></p></form></details>':'')+'</div>';
 }
 const audit=p.audit||p,score=audit.score||null,graph=audit.linkGraph||{},diag=audit.crawlDiagnostics||{},gsc=audit.integrations?.searchConsole,psi=audit.integrations?.pageSpeed;
-return '<div class="item"><strong>'+escapeHtml(String(x.report_type||'report').split('_').join(' '))+'</strong><span class="muted">'+escapeHtml(new Date(x.created_at).toLocaleString())+'</span>'+(score?'<div class="metrics"><div class="metric"><span>Technical health</span><strong>'+escapeHtml(score.value)+'/100</strong><span>'+escapeHtml(score.band)+' · '+escapeHtml(score.confidence)+' confidence</span></div><div class="metric"><span>Pages assessed</span><strong>'+escapeHtml(audit.pagesCrawled||0)+'</strong><span>of up to '+escapeHtml(audit.pageLimit||'configured')+'</span></div><div class="metric"><span>Unique findings</span><strong>'+escapeHtml(score.uniqueFindings||0)+'</strong><span>'+escapeHtml(score.severity?.High||0)+' high · '+escapeHtml(score.severity?.Critical||0)+' critical</span></div><div class="metric"><span>Sitemap coverage</span><strong>'+escapeHtml(graph.sitemapPagesCrawled||0)+'</strong><span>of '+escapeHtml(graph.sitemapUrlsDiscovered||0)+' discovered URLs</span></div></div><p class="muted">'+escapeHtml(score.coverageWarning||'')+'</p><p class="footnote">'+escapeHtml(score.methodology||'')+'</p>':'')+'<p>'+escapeHtml(audit.pagesCrawled||0)+' pages · '+escapeHtml((audit.issues||[]).length)+' findings</p>'+(audit.coverageNote?'<p class="muted">'+escapeHtml(audit.coverageNote)+'</p>':'')+(diag.fetchAttempts!==undefined?'<p class="muted">Fetches: '+escapeHtml(diag.fetchAttempts)+' · Robots blocked: '+escapeHtml(diag.robotsBlocked||0)+' · Fetch errors: '+escapeHtml(graph.fetchErrors||0)+' · Queue remaining: '+escapeHtml(diag.queueRemaining||0)+'</p>':'')+(gsc?.available?'<p class="muted">Search Console · '+escapeHtml(gsc.clicks)+' clicks · '+escapeHtml(gsc.impressions)+' impressions · '+escapeHtml(gsc.startDate)+' to '+escapeHtml(gsc.endDate)+'</p>':'<p class="muted">Search Console: '+escapeHtml(gsc?.reason||'not connected')+'</p>')+(psi?.available?'<p class="muted">Mobile PageSpeed · Performance '+escapeHtml(psi.scores?.performance??'—')+' · SEO '+escapeHtml(psi.scores?.seo??'—')+' · Accessibility '+escapeHtml(psi.scores?.accessibility??'—')+'</p>':'<p class="muted">PageSpeed: '+escapeHtml(psi?.reason||'not tested')+'</p>')+'</div>';
+return '<div class="item"><strong>'+escapeHtml(String(x.report_type||'report').split('_').join(' '))+'</strong><span class="muted">'+escapeHtml(new Date(x.created_at).toLocaleString())+'</span>'+(score?'<div class="metrics"><div class="metric"><span>Technical health</span><strong>'+escapeHtml(score.value)+'/100</strong><span>'+escapeHtml(score.band)+' · '+escapeHtml(score.confidence)+' confidence</span></div><div class="metric"><span>Pages assessed</span><strong>'+escapeHtml(audit.pagesCrawled||0)+'</strong><span>of up to '+escapeHtml(audit.pageLimit||'configured')+'</span></div><div class="metric"><span>Unique findings</span><strong>'+escapeHtml(score.uniqueFindings||0)+'</strong><span>'+escapeHtml(score.severity?.High||0)+' high · '+escapeHtml(score.severity?.Critical||0)+' critical</span></div><div class="metric"><span>Sitemap coverage</span><strong>'+escapeHtml(graph.sitemapPagesCrawled||0)+'</strong><span>of '+escapeHtml(graph.sitemapUrlsDiscovered||0)+' discovered URLs</span></div></div><p class="muted">'+escapeHtml(score.coverageWarning||'')+'</p><p class="footnote">'+escapeHtml(score.methodology||'')+'</p>':'')+'<p>'+escapeHtml(audit.pagesCrawled||0)+' pages · '+escapeHtml((audit.issues||[]).length)+' findings</p>'+(audit.coverageNote?'<p class="muted">'+escapeHtml(audit.coverageNote)+'</p>':'')+(diag.fetchAttempts!==undefined?'<p class="muted">Fetches: '+escapeHtml(diag.fetchAttempts)+' · Robots blocked: '+escapeHtml(diag.robotsBlocked||0)+' · Fetch errors: '+escapeHtml(graph.fetchErrors||0)+' · Queue remaining: '+escapeHtml(diag.queueRemaining||0)+'</p>':'')+(gsc?.available?'<p class="muted">Search Console · '+escapeHtml(gsc.clicks)+' clicks · '+escapeHtml(gsc.impressions)+' impressions · '+escapeHtml(gsc.startDate)+' to '+escapeHtml(gsc.endDate)+'</p>':'<p class="muted">Search Console: '+escapeHtml(gsc?.reason||'not connected')+'</p>')+(psi?.available?'<p class="muted">Mobile PageSpeed · Performance '+escapeHtml(psi.scores?.performance??'—')+' · SEO '+escapeHtml(psi.scores?.seo??'—')+' · Accessibility '+escapeHtml(psi.scores?.accessibility??'—')+'</p>':'<p class="muted">PageSpeed: '+escapeHtml(psi?.reason||'not tested')+'</p>')+(x===newest?compareAudits(reports):'')+issueList(audit)+'</div>';
 }).join('') : '<p>No reports yet.</p>';
 }
 function bindCustomerSeoActionButtons(container){
@@ -264,7 +334,7 @@ box.querySelectorAll('[data-audit]').forEach(b=>b.addEventListener('click',async
  try{
   progress('Step 1 of 2 · Crawling the website and checking technical SEO…');
   const started=await api('/api/customer/seo/projects/'+encodeURIComponent(projectId)+'/audit-jobs',{method:'POST',body:'{}'});
-  const deadline=Date.now()+180000;let audit=null;
+  void loadWorkHistory();const deadline=Date.now()+180000;let audit=null;
   while(Date.now()<deadline){
    await new Promise(resolve=>setTimeout(resolve,2000));
    const status=await api('/api/customer/seo/audit-jobs/'+encodeURIComponent(started.jobId));
@@ -294,10 +364,19 @@ box.querySelectorAll('[data-growth-plan]').forEach(button=>button.addEventListen
  }catch(error){showMessage('seo-project-message',error.message,true);}
  finally{button.disabled=false;button.textContent='Build Growth Plan';}
 }));
-box.querySelectorAll('[data-approve-seo-action]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Saving approval…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.approveSeoAction)+'/approve';await api(url,{method:'POST',body:JSON.stringify({})});showMessage('seo-project-message','Approval saved. No website changes have been applied.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Approve this action'}}));box.querySelectorAll('[data-prepare-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Preparing draft…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.prepareSeoDraft)+'/draft';const r=await api(url,{method:'POST',body:'{}'});showMessage('seo-project-message',r.existing?'Loaded saved SEO draft.':'SEO draft prepared and saved. Nothing has been published.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Prepare SEO draft'}}));box.querySelectorAll('[data-view-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/reports');const report=r.reports.find(x=>x.id===b.dataset.reportId);const action=(report?.payload?.actions||[]).find(a=>a.actionId===b.dataset.viewSeoDraft);if(!action?.draft)throw new Error('Saved draft not found.');const d=action.draft;const panel=document.createElement('div');panel.className='item seo-action-draft';panel.innerHTML='<h4>SEO draft · Owner review required</h4><p>'+escapeHtml(d.summary)+'</p>'+(d.items||[]).map(item=>'<div class="item"><strong>'+escapeHtml(item.targetUrl||'General recommendation')+'</strong>'+(item.titleTag?'<p><b>Title tag:</b> '+escapeHtml(item.titleTag)+'</p>':'')+(item.metaDescription?'<p><b>Meta description:</b> '+escapeHtml(item.metaDescription)+'</p>':'')+(item.h1?'<p><b>H1:</b> '+escapeHtml(item.h1)+'</p>':'')+(item.contentOutline?.length?'<b>Content outline</b><ol>'+item.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(item.proposedChange?'<p>'+escapeHtml(item.proposedChange)+'</p>':'')+(item.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+item.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">Generated '+escapeHtml(d.generatedAt||'')+'. Draft only; no site changes have been applied.</p>';b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));box.querySelectorAll('[data-reports]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const target=b.closest('.item').querySelector('.project-reports');target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);const dropdown=b.closest('[data-project]')?.querySelector('.project-report-dropdown');if(dropdown)dropdown.open=true;bindCustomerSeoActionButtons(target)}catch(e){showMessage('seo-project-message',e.message,true)}}));for(const b of box.querySelectorAll('[data-reports]')){try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const projectName=b.closest('.item').querySelector('strong')?.textContent||'Website';portalMetrics.reports+=r.reports.length;for(const report of r.reports){const payload=report.payload||{};const issues=Array.isArray(payload.issues)?payload.issues:(Array.isArray(payload.audit?.issues)?payload.audit.issues:[]);portalMetrics.findings+=issues.length;if(payload.pagesCrawled||payload.audit?.pagesCrawled||report.report_type==='audit')portalMetrics.hasAudit=true;if(report.report_type==='growth_plan'){portalMetrics.hasGrowthPlan=true;const actions=Array.isArray(payload.actions)?payload.actions:[];portalMetrics.actions+=actions.length;portalMetrics.approved+=actions.filter(a=>['approved','draft_prepared','implementation_plan_ready','implementation_approved'].includes(a.status)).length;}portalMetrics.activity.push({label:(report.report_type||'SEO report').split('_').join(' '),date:new Date(report.created_at).toLocaleString(),detail:projectName+' · '+(issues.length?issues.length+' findings':(payload.actions?.length||0)+' recommendations')});}const card=b.closest('[data-project]'),target=card.querySelector('.project-reports');
-target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);
+box.querySelectorAll('[data-approve-seo-action]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Saving approval…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.approveSeoAction)+'/approve';await api(url,{method:'POST',body:JSON.stringify({})});showMessage('seo-project-message','Approval saved. No website changes have been applied.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Approve this action'}}));box.querySelectorAll('[data-prepare-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;b.textContent='Preparing draft…';try{const url='/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/growth-plan/'+encodeURIComponent(b.dataset.reportId)+'/actions/'+encodeURIComponent(b.dataset.prepareSeoDraft)+'/draft';const r=await api(url,{method:'POST',body:'{}'});showMessage('seo-project-message',r.existing?'Loaded saved SEO draft.':'SEO draft prepared and saved. Nothing has been published.');await loadSeoProjects()}catch(e){showMessage('seo-project-message',e.message,true);b.disabled=false;b.textContent='Prepare SEO draft'}}));box.querySelectorAll('[data-view-seo-draft]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.projectId)+'/reports');const report=r.reports.find(x=>x.id===b.dataset.reportId);const action=(report?.payload?.actions||[]).find(a=>a.actionId===b.dataset.viewSeoDraft);if(!action?.draft)throw new Error('Saved draft not found.');const d=action.draft;const panel=document.createElement('div');panel.className='item seo-action-draft';panel.innerHTML='<h4>SEO draft · Owner review required</h4><p>'+escapeHtml(d.summary)+'</p>'+(d.items||[]).map(item=>'<div class="item"><strong>'+escapeHtml(item.targetUrl||'General recommendation')+'</strong>'+(item.titleTag?'<p><b>Title tag:</b> '+escapeHtml(item.titleTag)+'</p>':'')+(item.metaDescription?'<p><b>Meta description:</b> '+escapeHtml(item.metaDescription)+'</p>':'')+(item.h1?'<p><b>H1:</b> '+escapeHtml(item.h1)+'</p>':'')+(item.contentOutline?.length?'<b>Content outline</b><ol>'+item.contentOutline.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ol>':'')+(item.proposedChange?'<p>'+escapeHtml(item.proposedChange)+'</p>':'')+(item.ownerInputsRequired?.length?'<b>Owner inputs required</b><ul>'+item.ownerInputsRequired.map(v=>'<li>'+escapeHtml(v)+'</li>').join('')+'</ul>':'')+'</div>').join('')+'<p class="muted">Generated '+escapeHtml(d.generatedAt||'')+'. Draft only; no site changes have been applied.</p>';b.closest('.item').appendChild(panel)}catch(e){showMessage('seo-project-message',e.message,true)}}));box.querySelectorAll('[data-reports]').forEach(b=>b.addEventListener('click',async()=>{try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const target=b.closest('.item').querySelector('.project-reports');target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);connectIssues(target,r.reports);const dropdown=b.closest('[data-project]')?.querySelector('.project-report-dropdown');if(dropdown)dropdown.open=true;bindCustomerSeoActionButtons(target)}catch(e){showMessage('seo-project-message',e.message,true)}}));for(const b of box.querySelectorAll('[data-reports]')){try{const r=await api('/api/customer/seo/projects/'+encodeURIComponent(b.dataset.reports)+'/reports');const projectName=b.closest('.item').querySelector('strong')?.textContent||'Website';const latest=latestReports(r.reports);portalMetrics.reports+=r.reports.length;for(const report of r.reports){const payload=report.payload||{};const issues=Array.isArray(payload.issues)?payload.issues:(Array.isArray(payload.audit?.issues)?payload.audit.issues:[]);if(report===latest.audits[0])portalMetrics.findings+=issues.length;if(payload.pagesCrawled||payload.audit?.pagesCrawled||report.report_type==='audit')portalMetrics.hasAudit=true;if(report===latest.plan){portalMetrics.hasGrowthPlan=true;const actions=Array.isArray(payload.actions)?payload.actions:[];portalMetrics.actions+=actions.length;portalMetrics.approved+=actions.filter(a=>['approved','draft_prepared','implementation_plan_ready','implementation_approved'].includes(a.status)).length;}portalMetrics.activity.push({label:(report.report_type||'SEO report').split('_').join(' '),date:new Date(report.created_at).toLocaleString(),detail:projectName+' · '+(issues.length?issues.length+' findings':(payload.actions?.length||0)+' recommendations')});}const card=b.closest('[data-project]'),target=card.querySelector('.project-reports');
+target.innerHTML=renderCustomerSeoReports(r.reports,b.dataset.reports);connectIssues(target,r.reports);
 bindCustomerSeoActionButtons(target);
-if(b.dataset.reports===openReportProjectId)card.querySelector('.project-report-dropdown').open=true;}catch(e){}}portalMetrics.activity.sort((a,b)=>new Date(b.date)-new Date(a.date));updatePortalOverview();}catch(e){box.innerHTML='<p class="muted">'+escapeHtml(e.message)+'</p>'}}let monitoringRequest=0;
+if(b.dataset.reports===openReportProjectId)card.querySelector('.project-report-dropdown').open=true;}catch(e){
+ portalMetrics.partial=true;
+ b.closest('[data-project]').querySelector('.project-reports').textContent='Reports unavailable. Use View reports to retry.';
+}}portalMetrics.activity.sort((a,b)=>new Date(b.date)-new Date(a.date));updatePortalOverview();
+$('report-warning').hidden=!portalMetrics.partial;
+if(portalMetrics.partial)for(const key of ['reports','findings','actions'])$('portal-'+key+'-count').textContent='—';
+}catch(e){
+ $('report-warning').hidden=false;
+ for(const key of ['sites','reports','findings','actions'])$('portal-'+key+'-count').textContent='—';
+ box.innerHTML='<p class="muted">'+escapeHtml(e.message)+'</p>'}}let monitoringRequest=0;
 async function loadMonitoringSettings(){
  const request=++monitoringRequest,select=$('seo-monitor-project');if(!select)return;
  const previous=select.value,items=[...$('seo-projects').querySelectorAll('[data-project]')];
@@ -373,13 +452,33 @@ $('customer-automation-save').addEventListener('click',async()=>{
  }catch(error){showMessage('customer-automation-status',error.message||'Could not save AI controls.',true)}
  finally{button.disabled=false;button.textContent=original}
 });
+let workTimer,workPending=false;
+const workSummary=$('work-summary');
+function updateWorkSummary(summary){
+ if(!workSummary)return;
+ if(!summary||!['active','completed','needsAttention'].every(k=>Number.isInteger(summary[k])&&summary[k]>=0)){
+  workSummary.textContent='Activity unavailable. Refresh to retry.';return;
+ }
+ const {active,completed,needsAttention}=summary;
+ workSummary.textContent=['Recent work (up to 50 items)',needsAttention+(needsAttention===1?' needs attention':' need attention'),active+' active',completed+' completed',
+  'Checked '+new Date().toLocaleTimeString(),active?'Updates every 30 seconds while visible':''].filter(Boolean).join(' · ');
+ if(active)workTimer=setTimeout(()=>{if(!document.hidden)loadWorkHistory()},30000);
+}
+document.addEventListener?.('visibilitychange',()=>{
+ if(!document.hidden&&token&&workTimer)loadWorkHistory();
+});
+$('overview-refresh')?.addEventListener('click',()=>loadWorkHistory());
+$('view-work')?.addEventListener('click',()=>activatePortalTab('portal-work'));
 async function loadWorkHistory(){
+ if(workPending)return;
+ workPending=true;if(workTimer)clearTimeout(workTimer);workTimer=null;
+ if(workSummary)workSummary.textContent='Checking activity…';
  const list=$('customer-work-list');
  try{
-  const d=await api('/api/customer/work');
-  $('customer-work-active').textContent=String(d.summary?.active??0);
-  $('customer-work-completed').textContent=String(d.summary?.completed??0);
-  $('customer-work-attention').textContent=String(d.summary?.needsAttention??0);
+  const d=await api('/api/customer/work');updateWorkSummary(d.summary);
+  $('customer-work-active').textContent=String(d.summary?.active??'—');
+  $('customer-work-completed').textContent=String(d.summary?.completed??'—');
+  $('customer-work-attention').textContent=String(d.summary?.needsAttention??'—');
   const items=Array.isArray(d.items)?d.items:[];
   list.innerHTML=items.length?items.map(item=>{
    const status=String(item.status||'unknown').replace(/_/g,' ');
@@ -387,7 +486,11 @@ async function loadWorkHistory(){
    return '<div class="item"><div class="panel-head"><strong>'+escapeHtml(item.title||'Workspace task')+'</strong><span class="tag">'+escapeHtml(status)+'</span></div><p class="muted">'+escapeHtml(item.project||'Your workspace')+' · '+escapeHtml(new Date(item.createdAt).toLocaleString())+'</p>'+detail+'</div>';
   }).join(''):'<p class="muted">No work history yet. Your completed audits and reports will appear here.</p>';
   $('customer-work-status').classList.add('hidden');
- }catch(error){showMessage('customer-work-status',error.message||'Could not load work history.',true);list.innerHTML='<p class="muted">Work history could not be loaded. Try Refresh.</p>'}
+ }catch(error){
+ if(workTimer)clearTimeout(workTimer);workTimer=null;
+ updateWorkSummary(null);
+ for(const key of ['active','completed','attention'])$('customer-work-'+key).textContent='—';
+ showMessage('customer-work-status',error.message||'Could not load work history.',true);list.innerHTML='<p class="muted">Work history could not be loaded. Try Refresh.</p>'}finally{workPending=false}
 }
 $('customer-work-refresh').addEventListener('click',()=>loadWorkHistory());
 function activatePortalTab(id){const allowed=['portal-overview','seo-workspace','portal-automation','portal-work','portal-service','portal-billing'];if(!allowed.includes(id))id='portal-overview';document.querySelectorAll('[data-portal-tab]').forEach(button=>{const active=button.dataset.portalTab===id;button.classList.toggle('active',active);button.setAttribute('aria-selected',active?'true':'false')});allowed.forEach(viewId=>{const view=$(viewId);if(view)view.hidden=viewId!==id});const target=$(id);if(target)target.scrollIntoView({behavior:'smooth',block:'start'});}
