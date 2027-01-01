@@ -189,6 +189,8 @@ const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { enqueueEvidence, targetTask } = require('./lib/evidence-worker');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
+const { readActivity } = require('./lib/agent-activity');
+const workerPulse = { enabled: false, started: null, success: null, error: false };
 const { validateAgentPlan } = require('./lib/agent-plan');
 function getAiMaxInputChars() {
   return Number(process.env.AI_MAX_INPUT_CHARS || 100000);
@@ -2713,11 +2715,20 @@ app.patch('/api/agent/tasks/:id',requireAuth,async(req,res)=>{
   await saveState(next);res.json({ok:true,task});
 });
 
+app.get('/api/admin/agent-activity', requireAuth, limited('agent-activity', 30, 60000), async (_req, res) => {
+  res.set('Cache-Control','no-store');
+  if (!pool || !storageReady) return res.status(503).json({ error: 'Worker storage unavailable.' });
+  try {
+    res.json(await readActivity(pool, workerPulse, selfImprovementShadowEnabled()));
+  } catch {
+    res.status(503).json({ error: 'Could not verify background activity.' });
+  }
+});
 app.get('/api/automation/status', requireAuth, async (req,res) => {
   const snapshot=buildAutomationSnapshot(state);
   const latest=(state.automationRuns||[]).find(x=>x.kind==='full_cycle');
   const scheduled=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
-  res.json({ok:true,scheduledExecution:true,schedulerMode:pool?'postgres_durable_queue':'in_process_fallback',scheduleHours:24,schedulerNote:pool?'PostgreSQL-backed scheduled jobs are checked every 15 seconds, with persistent leases, idempotency and retries.':'Local development fallback checks every 15 minutes; hosted production requires PostgreSQL.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
+  res.json({ok:true,scheduledExecution:true,schedulerMode:pool?'postgres_durable_queue':'in_process_fallback',scheduleHours:24,schedulerNote:pool?'The worker checks the queue every minute.':'Local development fallback checks every 15 minutes.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
 });
 app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
   if (!pool || !storageReady) return res.status(503).json({ok:false,workerReady:false,reason:'PostgreSQL storage is required for durable scheduled execution.'});
@@ -3110,9 +3121,11 @@ function startAgentScheduler() {
     return;
   }
   let ticking = false;
+  workerPulse.enabled = true;
   const tick = async () => {
     if (ticking || !storageReady) return;
     ticking = true;
+    workerPulse.started = Date.now();
     try {
       await enqueueDurableScheduledJobs();
       if (!automationCycleRunning) {
@@ -3121,9 +3134,18 @@ function startAgentScheduler() {
           console.error('Evidence scheduling failed:', error.message));
       }
       await processDurableScheduledJobs();
+      const firstPoll = !workerPulse.success;
+      workerPulse.success = Date.now();
+      workerPulse.error = false;
+      // One compact, non-blocking readiness record per worker start. No task or customer text.
+      if (firstPoll) readActivity(pool, workerPulse, selfImprovementShadowEnabled())
+        .then(activity => console.info('Worker first poll:', JSON.stringify(activity)))
+        .catch(() => console.warn('Worker activity summary unavailable.'));
     } catch (error) {
+      workerPulse.error = true;
       console.error('Durable scheduled worker tick failed:', error.message);
     } finally {
+      workerPulse.started = null;
       ticking = false;
     }
   };
