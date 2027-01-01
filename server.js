@@ -6,16 +6,20 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { TARGETS: SEO_AUTO_PUBLISH_TARGETS, runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
-const { crawlWebsite } = require('./lib/seo-crawler');
+const { crawlWebsite, inspectApprovedPages } = require('./lib/seo-crawler');
 const { searchConsoleProperties, searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
 const { encryptRefreshToken, decryptRefreshToken, authorizationUrl, exchangeCode, refreshAccessToken } = require('./lib/seo-google-oauth');
+const { GOOGLE_ANALYTICS_SCOPE, comparisonWindows, evidencePages, pageSearchReport, pageAnalyticsReport } = require('./lib/seo-page-outcomes');
 
 const membership=require('./lib/seo-membership');
 const {getSeoTier}=require('./lib/seo-tiers');
-const {compactGrowthEvidence}=require('./lib/seo-growth-evidence');
+const { buildGrowthPlanMessages } = require('./lib/seo-growth-evidence');
 const {validateHayspearManagerUrl,hayspearSandboxPublishGate}=require('./lib/hayspear-seo-guard');
 const {seoPermission}=require('./lib/seo-automation');
+const { improvementReport } = require('./lib/self-improvement');
+const { agentBenchmarkReport } = require('./lib/agent-benchmark');
+const selfImprovementShadowEnabled = () => process.env.SELF_IMPROVEMENT_SHADOW_ENABLED === 'true';
 const INTERNAL_SEO_AUDIT_TOKEN = crypto.randomBytes(32).toString('hex');
 const SEO_AUTOMATION_FUNCTIONS = Object.freeze({audit:'Website Audits',keywords:'Keyword Research',searchConsole:'Google Search Console',competitors:'Competitor Intelligence',technical:'Technical SEO',onPage:'On-Page SEO',content:'SEO Content Creator',localLinks:'Local SEO & Backlinks',growth:'Growth Planner',monitoring:'Monitoring & Reporting'});
 const DEFAULT_SEO_AUTOMATION_SETTINGS = Object.freeze({audit:2,keywords:2,searchConsole:2,competitors:2,technical:2,onPage:2,content:2,localLinks:2,growth:2,monitoring:2});
@@ -185,7 +189,12 @@ const ALLOWED_STRATEGIES = ['affiliate', 'digital-products', 'lead-generation', 
 const { createDailyBudgetGuard, parseDailyLimit, DAY_MS, createBudgetedCompletion } = require('./lib/ai-budget');
 const { enqueueEvidence, targetTask } = require('./lib/evidence-worker');
 const { createDurableJobQueue } = require('./lib/durable-job-queue');
+const { readActivity } = require('./lib/agent-activity');
+const workerPulse = { enabled: false, started: null, success: null, error: false };
 const { validateAgentPlan } = require('./lib/agent-plan');
+function getAiMaxInputChars() {
+  return Number(process.env.AI_MAX_INPUT_CHARS || 100000);
+}
 const aiDailyBudget = createDailyBudgetGuard({
   getPool: () => pool,
   getLimiter: limited,
@@ -197,7 +206,7 @@ const budgetedCompletion = createBudgetedCompletion({
     dailyLimitUsd: process.env.AI_DAILY_BUDGET_USD,
     inputUsdPer1M: process.env.OPENAI_INPUT_USD_PER_1M,
     outputUsdPer1M: process.env.OPENAI_OUTPUT_USD_PER_1M,
-    maxInputChars: process.env.AI_MAX_INPUT_CHARS || 100000,
+    maxInputChars: getAiMaxInputChars(),
     maxOutputTokens: process.env.AI_MAX_OUTPUT_TOKENS || 5000
   })
 });
@@ -265,6 +274,8 @@ async function initStorage() {
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_automation_settings (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, master_enabled boolean NOT NULL DEFAULT true, seo_level integer NOT NULL DEFAULT 2 CHECK (seo_level BETWEEN 0 AND 4), autonomy_mode text NOT NULL DEFAULT 'approval' CHECK (autonomy_mode = 'approval'), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth_states (state_hash text PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL)");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_google_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now(), scope text NOT NULL DEFAULT 'webmasters.readonly')");
+    await pool.query("ALTER TABLE autorevenue_ai_customer_google_oauth_states ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAULT 'search_console'");
+    await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_customer_analytics_oauth (customer_id uuid PRIMARY KEY REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, refresh_token_encrypted jsonb NOT NULL, connected_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_projects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, name text NOT NULL, website text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(customer_id, website))");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals (id uuid PRIMARY KEY, customer_id uuid NOT NULL REFERENCES autorevenue_ai_seo_customers(id) ON DELETE CASCADE, project_id uuid NOT NULL REFERENCES autorevenue_ai_seo_projects(id) ON DELETE CASCADE, product_id bigint NOT NULL, product_name text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL CHECK (status IN ('proposed','published','rolled_back')), rollback_token text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE INDEX IF NOT EXISTS autorevenue_ai_hayspear_seo_proposals_owner_idx ON autorevenue_ai_hayspear_seo_proposals(customer_id, project_id, created_at DESC)");
@@ -426,6 +437,27 @@ async function requireAuth(req, res, next) {
   } catch (error) { console.error('Session validation failed:', error.message); res.status(503).json({ error: 'Session service temporarily unavailable.' }); }
 }
 
+
+// Advisory only: owner-authenticated, no external requests or workspace writes.
+app.get('/api/admin/self-improvement', requireAuth, limited('self-improvement-read', 10, 60 * 1000), async (req, res) => {
+  if (!storageReady) return res.status(503).json({error:'Workspace storage is not ready.'});
+  try {
+    const report = improvementReport(state.agentTasks || []);
+    const benchmark = agentBenchmarkReport(state.agentTasks || []);
+    const recent = pool ? await pool.query("SELECT completed_at, result FROM autorevenue_ai_jobs WHERE job_type='workspace.self_improvement' AND status='completed' ORDER BY completed_at DESC LIMIT 14") : null;
+    // Only display compact aggregates from the shadow job ledger.
+    const history = (recent?.rows || []).filter(row=>row.result?.report?.mode==='shadow_only').map(row=>({
+      completedAt: row.completed_at, evidenceFingerprint: row.result.report.evidenceFingerprint,
+      status: row.result.report.status, observedClosedTasks: row.result.report.observedClosedTasks,
+      brierGain: row.result.report.brierGain ?? null,
+      benchmarkStatus: row.result.benchmark?.mode==='shadow_only' ? row.result.benchmark.status : null
+    }));
+    return res.set('Cache-Control','no-store').json({ok:true,schedulerEnabled:selfImprovementShadowEnabled() && Boolean(pool),report,benchmark,history});
+  } catch (error) {
+    console.error('Self-improvement evaluation unavailable:', error.message);
+    return res.status(503).json({error:'Self-improvement evidence is temporarily unavailable.'});
+  }
+});
 
 app.get('/api/admin/logs', requireAuth, limited('admin-logs', 60, 60 * 1000), async (req, res) => {
   const limit = Math.max(1, Math.min(1000, Number.parseInt(req.query.limit, 10) || 500));
@@ -773,17 +805,74 @@ app.get('/api/customer/seo/google/connect', customerSession, requireSeoFunctionL
     res.json({ok:true,url:authorizationUrl({clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state:stateToken})});
   } catch(error) { res.status(400).json({error:error.message||'Could not start Google connection.'}); }
 });
+app.get('/api/customer/seo/analytics/status', customerSession, requireSeoFunctionLevel('monitoring',1), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const saved = await pool.query('SELECT 1 FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1', [tenant.id]);
+    res.set('Cache-Control','no-store').json({ok:true,connected:saved.rowCount > 0});
+  } catch {
+    res.status(503).json({error:'Could not check the Google Analytics connection.'});
+  }
+});
+app.post('/api/customer/seo/analytics/connect', customerSession, requireSeoFunctionLevel('monitoring',1), limited('customer-analytics-connect',10,3600000), async (req,res) => {
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    if (!process.env.GOOGLE_OAUTH_CLIENT_ID || !process.env.GOOGLE_OAUTH_CLIENT_SECRET)
+      return res.status(503).json({error:'Google OAuth is not configured on this service.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const state = crypto.randomBytes(32).toString('hex');
+    await pool.query(
+      "INSERT INTO autorevenue_ai_customer_google_oauth_states (state_hash,customer_id,expires_at,purpose) VALUES ($1,$2,now()+interval '10 minutes','analytics')",
+      [sha256(state),tenant.id]
+    );
+    res.set('Cache-Control','no-store').json({ok:true,url:authorizationUrl({
+      clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,redirectUri:customerGoogleOAuthRedirectUri(),state,analytics:true
+    })});
+  } catch {
+    res.status(503).json({error:'Could not start the Google Analytics connection.'});
+  }
+});
+app.delete('/api/customer/seo/analytics', customerSession, async (req,res) => {
+  try {
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query("DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE customer_id=$1 AND purpose='analytics'", [tenant.id]);
+      await db.query('DELETE FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1', [tenant.id]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally {
+      db.release();
+    }
+    res.set('Cache-Control','no-store').json({ok:true});
+  } catch {
+    res.status(503).json({error:'Could not disconnect Google Analytics.'});
+  }
+});
 app.get('/api/customer/seo/google/callback', async(req,res) => {
   const stateToken=String(req.query.state||'');
   if (!pool || !/^[a-f0-9]{64}$/i.test(stateToken)) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
   let pending;
   try {
-    const consumed = await pool.query(
-      'DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING customer_id',
-      [sha256(stateToken)]
+    const stateHash = sha256(stateToken);
+    const found = await pool.query(
+      'SELECT purpose FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND expires_at>now()', [stateHash]
     );
-    if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
-    pending = {customerId:consumed.rows[0].customer_id};
+    if (!found.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+    if (found.rows[0].purpose==='analytics') {
+      // Claim Analytics state with the credential write so a disconnect can cancel a pending callback.
+      pending = {stateHash,analytics:true};
+    } else {
+      const consumed = await pool.query(
+        "DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND purpose='search_console' AND expires_at>now() RETURNING customer_id", [stateHash]
+      );
+      if (!consumed.rowCount) return res.status(400).send('Customer Google connection expired. Return to your customer portal and reconnect.');
+      pending = {customerId:consumed.rows[0].customer_id};
+    }
   } catch (error) {
     console.error('Customer Google OAuth state lookup failed:',error.message);
     return res.status(503).send('Customer Google connection is temporarily unavailable. Return to your customer portal and reconnect.');
@@ -792,11 +881,21 @@ app.get('/api/customer/seo/google/callback', async(req,res) => {
     if(req.query.error) throw new Error('Google authorization was cancelled or denied.');
     const tokens=await exchangeCode({code:String(req.query.code||''),clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET,redirectUri:customerGoogleOAuthRedirectUri()});
     const encrypted=encryptRefreshToken(tokens.refresh_token,process.env.APP_SESSION_SECRET);
+    if (pending.analytics) {
+      if (!String(tokens.scope || '').split(/\s+/).includes(GOOGLE_ANALYTICS_SCOPE))
+        throw new Error('The Google Analytics read-only permission was not granted.');
+      const saved = await pool.query(
+        "WITH claimed AS (DELETE FROM autorevenue_ai_customer_google_oauth_states WHERE state_hash=$1 AND purpose='analytics' AND expires_at>now() RETURNING customer_id) INSERT INTO autorevenue_ai_customer_analytics_oauth (customer_id,refresh_token_encrypted) SELECT customer_id,$2::jsonb FROM claimed ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now()",
+        [pending.stateHash,JSON.stringify(encrypted)]
+      );
+      if (!saved.rowCount) return res.status(400).send('Analytics connection expired. Return to the customer portal and reconnect.');
+      return res.redirect('/customer-portal.html?google_analytics=connected#seo-workspace');
+    }
     await pool.query("INSERT INTO autorevenue_ai_customer_google_oauth (customer_id,refresh_token_encrypted,connected_at,scope) VALUES ($1,$2,now(),'webmasters.readonly') ON CONFLICT (customer_id) DO UPDATE SET refresh_token_encrypted=EXCLUDED.refresh_token_encrypted,connected_at=now(),scope='webmasters.readonly'",[pending.customerId,JSON.stringify(encrypted)]);
     res.redirect('/customer-portal.html?google_search_console=connected#seo-workspace');
   } catch(error) {
     console.error('Customer Google OAuth callback failed:',error.message);
-    res.status(400).send('Google Search Console connection failed. Return to the customer portal and try again.');
+    res.status(400).send((pending.analytics?'Google Analytics':'Google Search Console')+' connection failed. Return to the customer portal and try again.');
   }
 });
 app.get('/api/customer/seo/google/properties', customerSession, requireSeoFunctionLevel('searchConsole',1), limited('customer-seo-google-properties',10,60*60*1000), async(req,res) => {
@@ -1113,13 +1212,22 @@ app.post('/api/customer/seo/projects/:id/audit-jobs', customerSession, requireSe
     res.status(202).json({ok:true,jobId:id,status:'queued'});
   }catch(error){console.error('Customer SEO audit job creation failed:',error.message);res.status(503).json({error:'Could not start the SEO audit. Please retry.'});}
 });
+// Manual audits time out after three minutes. Allow two more for startup and persistence.
+// Derive the display state only, so an interrupted worker cannot erase a late report.
+function visibleAuditJob(job) {
+  if (['queued','running'].includes(job.status) && Date.now()-new Date(job.updated_at).getTime()>300000) {
+    return {...job,status:'failed',error_message:'Audit status timed out. Check saved reports before starting another audit.'};
+  }
+  return job;
+}
+
 app.get('/api/customer/seo/audit-jobs/:jobId', customerSession, async (req,res) => {
   try{
     if(!pool)return res.status(503).json({error:'Persistent storage is unavailable.'});
     const tenant=await customerSeoTenant(req.customerEmail);
     const result=await pool.query('SELECT id,status,result,error_message,created_at,updated_at FROM autorevenue_ai_seo_audit_jobs WHERE id=$1 AND customer_id=$2',[req.params.jobId,tenant.id]);
     if(!result.rowCount)return res.status(404).json({error:'SEO audit job not found.'});
-    const job=result.rows[0];
+    const job=visibleAuditJob(result.rows[0]);
     res.json({ok:true,job:{id:job.id,status:job.status,result:job.result||null,error:job.error_message||null,createdAt:job.created_at,updatedAt:job.updated_at}});
   }catch(error){console.error('Customer SEO audit job status failed:',error.message);res.status(503).json({error:'Could not retrieve audit status.'});}
 });
@@ -1146,15 +1254,14 @@ app.post('/api/customer/seo/projects/:id/growth-plan', customerSession, requireS
       pages:(Array.isArray(audit.pages)?audit.pages:[]).slice(0,15).map(p=>({url:String(p.url||''),status:p.status??null,title:String(p.title||''),description:String(p.description||p.metaDescription||''),h1:Array.isArray(p.h1)?p.h1.slice(0,5):p.h1?[String(p.h1)]:[],canonical:String(p.canonical||''),robots:String(p.robots||''),issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,12).map(x=>({severity:x.severity,code:x.code,message:String(x.message||'')}))})),
       findings:(Array.isArray(audit.issues)?audit.issues:[]).slice(0,50).map(x=>({severity:x.severity,code:x.code,message:String(x.message||''),url:x.url||null})),
       integrations:{
-        searchConsole:audit.integrations?.searchConsole?.available?{siteUrl:audit.integrations.searchConsole.siteUrl,startDate:audit.integrations.searchConsole.startDate,endDate:audit.integrations.searchConsole.endDate,clicks:audit.integrations.searchConsole.clicks,impressions:audit.integrations.searchConsole.impressions,ctr:audit.integrations.searchConsole.ctr,averagePosition:audit.integrations.searchConsole.averagePosition,queryRows:(audit.integrations.searchConsole.queryRows||[]).slice(0,50),pageRows:(audit.integrations.searchConsole.pageRows||[]).slice(0,50),keywordOpportunities:(audit.integrations.searchConsole.keywordOpportunities||[]).slice(0,30),note:audit.integrations.searchConsole.note}:{available:false,reason:audit.integrations?.searchConsole?.reason||'No verified Search Console data was available.'},
-        pageSpeed:audit.integrations?.pageSpeed?.available?{url:audit.integrations.pageSpeed.url,scores:audit.integrations.pageSpeed.scores,labMetrics:audit.integrations.pageSpeed.labMetrics,fieldData:audit.integrations.pageSpeed.fieldData,opportunities:(audit.integrations.pageSpeed.opportunities||[]).slice(0,8),note:audit.integrations.pageSpeed.note}:{available:false,reason:audit.integrations?.pageSpeed?.reason||'No PageSpeed report was available.'}
+        searchConsole:audit.integrations?.searchConsole?.available?{available:true,siteUrl:audit.integrations.searchConsole.siteUrl,startDate:audit.integrations.searchConsole.startDate,endDate:audit.integrations.searchConsole.endDate,clicks:audit.integrations.searchConsole.totals?.clicks??audit.integrations.searchConsole.clicks,impressions:audit.integrations.searchConsole.totals?.impressions??audit.integrations.searchConsole.impressions,ctr:audit.integrations.searchConsole.totals?.ctr??audit.integrations.searchConsole.ctr,averagePosition:audit.integrations.searchConsole.totals?.position??audit.integrations.searchConsole.averagePosition,queryRows:(audit.integrations.searchConsole.queryRows||[]).slice(0,50),pageRows:(audit.integrations.searchConsole.pageRows||[]).slice(0,50),keywordOpportunities:(audit.integrations.searchConsole.keywordOpportunities||[]).slice(0,30),note:audit.integrations.searchConsole.note}:{available:false,reason:audit.integrations?.searchConsole?.reason||'No verified Search Console data was available.'},
+        pageSpeed:audit.integrations?.pageSpeed?.available?{available:true,url:audit.integrations.pageSpeed.url,scores:audit.integrations.pageSpeed.scores,labMetrics:audit.integrations.pageSpeed.labMetrics,fieldData:audit.integrations.pageSpeed.fieldData,opportunities:(audit.integrations.pageSpeed.opportunities||[]).slice(0,8),note:audit.integrations.pageSpeed.note}:{available:false,reason:audit.integrations?.pageSpeed?.reason||'No PageSpeed report was available.'}
       }};
-    const boundedEvidence=compactGrowthEvidence(evidence, Math.min(65000, Math.max(10000, Number(process.env.AI_MAX_INPUT_CHARS||100000)-12000)));
     const system='You are a senior SEO strategist. Use only supplied technical audit evidence. Do not invent rankings, search volume, traffic, backlinks, conversions, competitors or business facts. Separate observations, hypotheses and data gaps. Prioritize practical ethical improvements. Every action is advisory and requires customer approval. Return valid JSON only.';
-    const prompt='Create a practical SEO Growth Plan from this audit and connected Google evidence. When Search Console data is available, prioritize measured query/page opportunities using supplied clicks, impressions, CTR and average position; average position is a period-level metric, not an exact rank. When PageSpeed is available, distinguish Lighthouse lab scores from Chrome UX field data and use only supplied findings. If an integration is unavailable, list it as a data gap and do not infer zero traffic or poor performance. Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. Audit evidence:\n'+JSON.stringify(boundedEvidence);
+    const prompt='Create a practical SEO Growth Plan from this audit and connected Google evidence. When Search Console data is available, prioritize measured query/page opportunities using supplied clicks, impressions, CTR and average position; average position is a period-level metric, not an exact rank. When PageSpeed is available, distinguish Lighthouse lab scores from Chrome UX field data and use only supplied findings. If an integration is unavailable, list it as a data gap and do not infer zero traffic or poor performance. Create a practical SEO Growth Plan from this audit. Return exactly {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["exact supplied URLs only"],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"qualitative only","steps":["2-4 concrete steps"],"validation":"measurable check","kpi":"..."}]}. At most 8 actions. Do not claim fixes were applied. If evidence was omitted due to size, mention that in dataGaps. Audit evidence:';
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000,maxRetries:0});
     const limit=Number(process.env.AI_MAX_OUTPUT_TOKENS||5000);if(!Number.isSafeInteger(limit)||limit<1)throw new Error('Invalid AI output token limit.');
-    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:Math.min(4500,limit)});
+    const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:buildGrowthPlanMessages(system,prompt,evidence,getAiMaxInputChars()),max_completion_tokens:Math.min(4500,limit)});
     await recordAIUsage(completion,'Customer SEO Growth Plan');
     if(completion.choices?.[0]?.finish_reason==='length')throw new Error('Growth Plan response was truncated.');
     const raw=String(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
@@ -1377,9 +1484,10 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const site=new URL(owned.rows[0].website);
     if(!['http:','https:'].includes(site.protocol)) return res.status(400).json({error:'The project website must use HTTP or HTTPS.'});
     const {baselineAction,baseline}=require('./lib/seo-baseline');
+    const original=await pool.query("SELECT payload,created_at FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
+    const sourceAudit=original.rows[0];
     if(baselineAction(action.title)){
-      const original=await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='technical_audit'",[payload.sourceAuditId,req.params.id,tenant.id]);
-      const source=original.rows[0]?.payload?.integrations?.searchConsole;
+      const source=sourceAudit?.payload?.integrations?.searchConsole;
       const google=await pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]);
       const value=google.rows[0]?.refresh_token_encrypted;
       if(!value||!source?.available||!source.siteUrl||!source.startDate||!source.endDate)
@@ -1407,8 +1515,9 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     if(!safeTargets.length)return res.status(409).json({error:'No approved same-site page is available to validate.'});
     if(safeTargets.length===1 && /duplicate|compare|comparison|pair|distinguish/i.test(action.title))
       return res.status(409).json({error:'A comparison needs two distinct approved pages.'});
-    const crawl=await crawlWebsite(owned.rows[0].website);
-    const pages=(crawl.pages||[]).filter(page=>safeTargets.includes(String(page.url||'')));
+    const crawl=await inspectApprovedPages(site.href,safeTargets);
+    const pages=crawl.pages;
+    const previousPages=new Map((sourceAudit?.payload?.pages||[]).map(page=>[page.url,page]));
     const missing=safeTargets.filter(url=>!pages.some(page=>String(page.url||'')===url));
     const normalize=value=>String(value||'').trim().replace(/\s+/g,' ').toLowerCase();
     const duplicateGroups=(field)=> {
@@ -1422,7 +1531,8 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
     const duplicateTitles=duplicateGroups('title');
     const duplicateDescriptions=duplicateGroups('description');
     const pageResults=pages.map(page=>({
-      url:page.url,status:page.status,title:page.title||'',description:page.description||'',
+      url:page.url,resolvedUrl:page.resolvedUrl,canonical:page.canonical||null,status:page.status,title:page.title||'',description:page.description||'',
+      before:previousPages.has(page.url)?{title:previousPages.get(page.url).title??null,description:previousPages.get(page.url).description??null}:null,
       titlePresent:Boolean(String(page.title||'').trim()),
       descriptionPresent:Boolean(String(page.description||'').trim()),
       titleUnique:!duplicateTitles.some(group=>group.includes(page.url)),
@@ -1430,14 +1540,14 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
       accuracyRequiresOwnerReview:true
     }));
     const allFound=missing.length===0&&pages.length===safeTargets.length;
-    const uniquenessPass=allFound&&pageResults.every(page=>page.titlePresent&&page.descriptionPresent&&page.titleUnique&&page.descriptionUnique);
+    const uniquenessPass=allFound&&pageResults.every(page=>page.status>=200&&page.status<300&&page.titlePresent&&page.descriptionPresent&&page.titleUnique&&page.descriptionUnique);
     const report={
       id:crypto.randomUUID(),reportType:'seo_validation',projectId:req.params.id,growthPlanId:found.rows[0].id,actionId:action.actionId,
       createdAt:new Date().toISOString(),website:site.origin,mode:'read_only',notApplied:true,published:false,websiteWritesPerformed:false,
       status:uniquenessPass?'passed':'needs_review',
-      summary:uniquenessPass&&safeTargets.length===1?'The approved page has a title and description. No comparison was performed.':uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
+      summary:uniquenessPass&&safeTargets.length===1?'The approved page has a title and description.':uniquenessPass?'All targeted pages were recrawled and have nonempty, distinct titles and meta descriptions.':'Validation found missing pages or metadata issues that require review.',
       checks:{targetCount:safeTargets.length,pagesFound:pages.length,missingPages:missing,distinctTitles:duplicateTitles.length===0,distinctDescriptions:duplicateDescriptions.length===0,nonemptyTitles:pageResults.every(page=>page.titlePresent),nonemptyDescriptions:pageResults.every(page=>page.descriptionPresent),searchConsole:'not_checked',accuracy:'manual_owner_review_required'},
-      pages:pageResults,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
+      pages:pageResults,sourceAuditDate:sourceAudit?.created_at??null,fetchErrors:crawl.errors,crawl:{pagesCrawled:crawl.pagesCrawled,pageLimit:crawl.pageLimit,coverageNote:crawl.coverageNote},
       dataGaps:['Google Search Console query/page performance was not included in this validation run.','Metadata accuracy and alignment with actual page content require owner review.']
     };
     const saved=await pool.query('INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,$3,$4) RETURNING id,created_at',[tenant.id,req.params.id,'seo_validation',report]);
@@ -1445,6 +1555,103 @@ app.post('/api/customer/seo/projects/:id/growth-plan/:reportId/actions/:actionId
   }catch(error){
     console.error('Customer SEO read-only validation failed:',error.message);
     res.status(502).json({error:'Read-only validation could not be completed. No website changes were made.'});
+  }
+});
+
+app.post('/api/customer/seo/projects/:id/validations/:validationId/outcomes', customerSession,
+  requireSeoFunctionLevel('monitoring',1), limited('customer-seo-outcomes',8,3600000), async (req,res) => {
+  const { id:projectId, validationId } = req.params;
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  if (!uuid.test(projectId) || !uuid.test(validationId)) return res.status(404).json({error:'SEO validation not found.'});
+  const propertyId = String(req.body?.analyticsPropertyId || '').trim();
+  if (propertyId && !/^\d{1,20}$/.test(propertyId)) return res.status(400).json({error:'Enter a numeric GA4 property ID.'});
+  const deploymentNote = String(req.body?.deploymentNote || '').trim();
+  if (!deploymentNote || deploymentNote.length > 300)
+    return res.status(400).json({error:'Describe what went live in 300 characters or fewer.'});
+  let windows;
+  try {
+    windows = comparisonWindows(String(req.body?.deployedOn || ''), req.body?.days ?? 28);
+  } catch (error) {
+    return res.status(400).json({error:error.message});
+  }
+  try {
+    if (!await requireSeoEntitlement(req.customerEmail)) return res.status(403).json({error:'An active SEO service subscription is required.'});
+    const tenant = await customerSeoTenant(req.customerEmail);
+    const project = await pool.query('SELECT website FROM autorevenue_ai_seo_projects WHERE id=$1 AND customer_id=$2', [projectId,tenant.id]);
+    if (!project.rowCount) return res.status(404).json({error:'SEO project not found.'});
+    const saved = await pool.query("SELECT payload,created_at FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='seo_validation'", [validationId,projectId,tenant.id]);
+    if (!saved.rowCount) return res.status(404).json({error:'SEO validation not found.'});
+    const validation = saved.rows[0].payload;
+    if (!uuid.test(validation.growthPlanId || '') || !validation.actionId)
+      return res.status(409).json({error:'Choose a live-page validation tied to an approved action.'});
+    const planRow = await pool.query("SELECT payload FROM autorevenue_ai_seo_reports WHERE id=$1 AND project_id=$2 AND customer_id=$3 AND report_type='growth_plan'", [validation.growthPlanId,projectId,tenant.id]);
+    const plan = planRow.rows[0]?.payload;
+    const action = plan?.actions?.find(item=>item.actionId===validation.actionId);
+    const approvedAt = action?.implementationPlan?.ownerApprovedAt;
+    if (!approvedAt || action.status!=='implementation_approved')
+      return res.status(409).json({error:'The linked action requires final implementation approval.'});
+    const checkedAt = new Date(saved.rows[0].created_at).toISOString();
+    if (windows.deployedOn < approvedAt.slice(0,10) || windows.deployedOn > checkedAt.slice(0,10))
+      return res.status(409).json({error:'Use a deployment date between the final approval and the live-page check. Run a new validation if the change happened later.'});
+    if (!windows.ready)
+      return res.status(409).json({error:'The matched post-deployment window is ready on '+windows.readyOn+'. Google data gets four days to settle after the comparison ends.'});
+    const website = project.rows[0].website;
+    const pages = evidencePages(validation,website);
+    if (!pages.length) return res.status(409).json({error:'Run a validation that confirms a live same-site page returned HTTP 2xx.'});
+
+    const [search, analytics] = await Promise.all([
+      pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_google_oauth WHERE customer_id=$1',[tenant.id]),
+      propertyId ? pool.query('SELECT refresh_token_encrypted FROM autorevenue_ai_customer_analytics_oauth WHERE customer_id=$1',[tenant.id]) : null
+    ]);
+    async function provider(result, getReport, reconnectMessage) {
+      let token;
+      const encrypted = result?.rows[0]?.refresh_token_encrypted;
+      if (encrypted) {
+        try {
+          token = await refreshAccessToken({
+            refreshToken:decryptRefreshToken(typeof encrypted==='string'?JSON.parse(encrypted):encrypted,process.env.APP_SESSION_SECRET),
+            clientId:process.env.GOOGLE_OAUTH_CLIENT_ID,clientSecret:process.env.GOOGLE_OAUTH_CLIENT_SECRET
+          });
+        } catch {
+          return { unavailable:reconnectMessage };
+        }
+      }
+      try {
+        return await getReport(token);
+      } catch (error) {
+        return { unavailable:error.message };
+      }
+    }
+    const [searchReport, analyticsReport] = await Promise.all([
+      provider(search,token=>pageSearchReport(token,pages,windows),'Reconnect Google Search Console to refresh its read-only access.'),
+      provider(analytics,token=>pageAnalyticsReport(token,propertyId,pages,windows,website),'Reconnect Google Analytics to refresh its read-only access.')
+    ]);
+    if (!searchReport.rows && !analyticsReport.rows)
+      return res.status(409).json({error:[searchReport.unavailable,analyticsReport.unavailable].filter(Boolean).join(' ')});
+    const report = {
+      validationId,growthPlanId:validation.growthPlanId,actionId:validation.actionId,sourceAuditId:plan.sourceAuditId,
+      actionTitle:action.title,sourceAuditDate:validation.sourceAuditDate,approvedAt,checkedAt,
+      deploymentNote,deploymentSource:'customer_reported',windows,
+      sources:{
+        searchConsole:{property:searchReport.property,unavailable:searchReport.unavailable},
+        analytics:{propertyId:analyticsReport.propertyId,streamId:analyticsReport.streamId,currency:analyticsReport.currency,
+          timeZone:analyticsReport.timeZone,limited:analyticsReport.limited,unavailable:analyticsReport.unavailable}
+      },
+      pages:pages.map(page=>{
+        const landing = new URL(page.liveUrl);
+        const measurement = range => ({
+          search:page.searchUrl ? searchReport.rows?.[range]?.[page.searchUrl] || null : null,
+          analytics:landing.search ? null : analyticsReport.rows?.[range]?.[landing.pathname] || null
+        });
+        return {...page,periods:{before:measurement('before'),after:measurement('after')}};
+      })
+    };
+    const row = await pool.query("INSERT INTO autorevenue_ai_seo_reports (customer_id,project_id,report_type,payload) VALUES ($1,$2,'seo_page_outcomes',$3) RETURNING id,created_at",
+      [tenant.id,projectId,report]);
+    res.set('Cache-Control','no-store').status(201).json({ok:true,report:{id:row.rows[0].id,createdAt:row.rows[0].created_at,...report}});
+  } catch (error) {
+    console.error('SEO page outcome report failed:',error.message);
+    res.status(503).json({error:'Could not save the page outcome report. Try again shortly.'});
   }
 });
 
@@ -1490,7 +1697,7 @@ app.get('/api/customer/work', customerSession, async (req,res) => {
       pool.query('SELECT id,product_name,status,created_at,updated_at FROM autorevenue_ai_hayspear_seo_proposals WHERE customer_id=$1 ORDER BY created_at DESC LIMIT 25',[tenant.id])
     ]);
     const items=[
-      ...jobs.rows.map(x=>({id:x.id,type:'seo_audit',title:'SEO audit',project:x.project_name,status:x.status,detail:x.error_message||null,createdAt:x.created_at,updatedAt:x.updated_at})),
+      ...jobs.rows.map(visibleAuditJob).map(x=>({id:x.id,type:'seo_audit',title:'SEO audit',project:x.project_name,status:x.status,detail:x.error_message||null,createdAt:x.created_at,updatedAt:x.updated_at})),
       ...reports.rows.map(x=>({id:x.id,type:'seo_report',title:String(x.report_type||'SEO report').replace(/_/g,' '),project:x.project_name,status:'completed',detail:null,createdAt:x.created_at,updatedAt:x.created_at})),
       ...proposals.rows.map(x=>({id:x.id,type:'seo_proposal',title:'SEO improvement proposal',project:x.product_name,status:x.status,detail:null,createdAt:x.created_at,updatedAt:x.updated_at}))
     ].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,50);
@@ -1516,17 +1723,22 @@ app.get('/api/customer/account', customerSession, (req,res) => {
   if(row.subscription) subscriptions.unshift({productName:'SEO Super Agent',status:row.status,currentPeriodEnd:row.paid_until,cancelAtPeriodEnd:row.ending});
   res.json({email,orders,subscriptions,seoAccess:isProductionPilotEmail(email),access:plan?.trial?'trial':plan?'active':'inactive',
     trialEnd:row.trial_end,ending:row.ending,paidUntil:row.paid_until,
-    canUpgrade:!!row.email && (!plan||plan.trial) && (!row.subscription||['incomplete_expired','canceled'].includes(row.status))});
+    canUpgrade:!!row.email && (!plan||plan.trial) && (!row.subscription||['incomplete_expired','canceled'].includes(row.status)),
+    canFoundingOffer:!!row.email && (!plan||plan.trial) && !row.subscription});
 });
 app.post('/api/customer/upgrade', customerSession, limited('seo-upgrade',6,600000), async(req,res)=>{
   try {
     const plan=getCustomerSeoEntitlement(req.customerEmail);
-    if(req.body?.confirmMonthlyUsd!==456 || (plan&&!plan.trial))
-      return res.status(409).json({error:'Confirm the $456 monthly plan or manage your current subscription.'});
-    const url=await membership.upgrade(pool,getStripeClient(),req.customerEmail,new URL(process.env.APP_BASE_URL).origin,String(process.env.STRIPE_MODE).trim().toLowerCase()==='live');
+    const offer=membership.confirmedOffer(req.body);
+    if(!offer || (plan&&!plan.trial))
+      return res.status(409).json({error:'Confirm the exact monthly and renewal price of your chosen plan or manage your current subscription.'});
+    const url=await membership.upgrade(pool,getStripeClient(),req.customerEmail,new URL(process.env.APP_BASE_URL).origin,String(process.env.STRIPE_MODE).trim().toLowerCase()==='live',offer);
     if(!url) return res.status(409).json({error:'Checkout is processing or a subscription already exists. Refresh your account.'});
     res.json({url});
-  }catch{res.status(503).json({error:'Checkout is temporarily unavailable.'});}
+  }catch(error){
+    if(error instanceof membership.OfferUnavailable)return res.status(409).json({error:error.message});
+    res.status(503).json({error:'Checkout is temporarily unavailable. No payment has been made by this request.'});
+  }
 });
 app.post('/api/customer/billing-portal', customerSession, async (req,res) => {
   try {
@@ -2368,31 +2580,36 @@ app.post('/api/seo/agent/build-growth-plan',requireAuth,limited('seo-growth-plan
   const gsc=(state.seoSearchConsoleReports||[]).find(x=>{try{return new URL(x.siteUrl.startsWith('sc-domain:')?'https://'+x.siteUrl.slice(10):x.siteUrl).hostname===host}catch{return String(x.siteUrl||'').includes(host)}})||null;
   const speed=(state.seoPageSpeedReports||[]).find(x=>{try{return new URL(x.url).hostname===host}catch{return false}})||null;
   const evidence={
-    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote||'Limited sample',
+    target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverageNote:audit.coverageNote||'Limited sample',
     pages:(audit.pages||[]).slice(0,12).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,internalLinkCount:(p.internalLinks||[]).length,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
-    crawlFindings:(audit.issues||[]).slice(0,60),
-    searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:null,
-    pageSpeed:speed?{url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:null
+    findings:(audit.issues||[]).slice(0,60),
+    integrations:{
+      searchConsole:gsc?{available:true,siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.totals?.clicks??gsc.clicks,impressions:gsc.totals?.impressions??gsc.impressions,ctr:gsc.totals?.ctr??gsc.ctr,averagePosition:gsc.totals?.position??gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,40),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,40),note:gsc.note}:{available:false},
+      pageSpeed:speed?{available:true,url:speed.url,scores:speed.scores,labMetrics:speed.labMetrics||speed.metrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,12),note:speed.note}:{available:false}
+    }
   };
   try{
     const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-    const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. Return only valid JSON.';
-    const agentEvidence={...evidence,searchConsole:evidence.searchConsole?{siteUrl:evidence.searchConsole.siteUrl,startDate:evidence.searchConsole.startDate,endDate:evidence.searchConsole.endDate,clicks:evidence.searchConsole.clicks,impressions:evidence.searchConsole.impressions,ctr:evidence.searchConsole.ctr,averagePosition:evidence.searchConsole.averagePosition,queryRows:evidence.searchConsole.queryRows,keywordOpportunities:evidence.searchConsole.keywordOpportunities,pageRows:evidence.searchConsole.pageRows,note:evidence.searchConsole.note}:null};
-    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:\\n'+JSON.stringify(agentEvidence);
+    const system='You are a senior technical SEO and organic growth engineer. Analyze only the supplied evidence. Never invent keyword volumes, rankings, backlinks, traffic, revenue, conversion rates, competitors, or page-query mappings. Treat Search Console average position as a period-level metric, not an exact rank. Distinguish measured evidence, inference, and missing data. Prioritize by likely business impact, evidence confidence, effort, risk, and URL/template coverage. Recommend white-hat changes only. Do not claim you crawled/rendered/logged anything not present in evidence. Every proposed change is advisory and requires owner approval before implementation or publication. If evidence was omitted due to size, mention that in dataGaps. Return only valid JSON.';
+    const prompt='Create a practical SEO improvement plan from this evidence. Focus on technical SEO, crawlability, indexation, page quality, site structure, internal links, performance, accessibility, conversion friction visible on supplied pages, and measurement gaps. Use supplied Search Console queryRows and keywordOpportunities when present. Prioritize those measured opportunities using their supplied heuristic score and explain the score is a triage aid, not a ranking or revenue forecast. Do not perform external keyword research or invent search-volume, ranking, or competitor data. For each action include: category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence (actual supplied values/URLs or clearly marked hypothesis), affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), expectedImpact (qualitative only), steps (2-4 concrete steps), validation (measurable check), kpi. Return JSON exactly {executiveSummary:string, dataGaps:string[], actions:[...]} with at most 8 actions. Content recommendations may be hypotheses and must not invent facts. Evidence follows:';
     const configuredOutputLimit=Number(process.env.AI_MAX_OUTPUT_TOKENS || 5000);
     if(!Number.isSafeInteger(configuredOutputLimit)||configuredOutputLimit<1)throw new Error('AI_MAX_OUTPUT_TOKENS must be a positive whole number.');
     const planTokenBudget=Math.min(6000,configuredOutputLimit);
-    const requestPlan=async(userPrompt,tokenBudget)=>client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:userPrompt}],max_completion_tokens:tokenBudget});
-    let completion=await requestPlan(prompt,planTokenBudget);
-    let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+    const requestPlan=(instructions)=>client.chat.completions.create({
+      model:process.env.OPENAI_MODEL,
+      messages:buildGrowthPlanMessages(system,instructions,evidence,getAiMaxInputChars()),
+      max_completion_tokens:planTokenBudget
+    });
+    let completion=await requestPlan(prompt);
+    let raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
     let plan;
     try{
       if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response reached its output limit.');
       plan=JSON.parse(raw);
     }catch(parseError){
-      const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]}\\nEvidence: '+JSON.stringify(agentEvidence);
-      completion=await requestPlan(retryPrompt,planTokenBudget);
-      raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'');
+      const retryPrompt='The previous JSON response was incomplete. Return a complete valid JSON object only. Keep it concise: executiveSummary under 80 words, at most 5 actions, 2 short steps per action, and at most 8 dataGaps. Use exactly this shape: {"executiveSummary":"...","dataGaps":["..."],"actions":[{"category":"technical|content|internal_links|performance|measurement|research","title":"...","rationale":"...","evidence":"...","affectedUrls":["..."],"priority":"Critical|High|Medium|Low","confidence":"High|Medium|Low","effort":"S|M|L","expectedImpact":"...","steps":["...","..."],"validation":"...","kpi":"..."}]} Evidence:';
+      completion=await requestPlan(retryPrompt);
+      raw=(completion.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
       if(completion.choices?.[0]?.finish_reason==='length')throw new Error('AI response was truncated twice; reduce the audit sample and retry.');
       plan=JSON.parse(raw);
     }
@@ -2498,11 +2715,20 @@ app.patch('/api/agent/tasks/:id',requireAuth,async(req,res)=>{
   await saveState(next);res.json({ok:true,task});
 });
 
+app.get('/api/admin/agent-activity', requireAuth, limited('agent-activity', 30, 60000), async (_req, res) => {
+  res.set('Cache-Control','no-store');
+  if (!pool || !storageReady) return res.status(503).json({ error: 'Worker storage unavailable.' });
+  try {
+    res.json(await readActivity(pool, workerPulse, selfImprovementShadowEnabled()));
+  } catch {
+    res.status(503).json({ error: 'Could not verify background activity.' });
+  }
+});
 app.get('/api/automation/status', requireAuth, async (req,res) => {
   const snapshot=buildAutomationSnapshot(state);
   const latest=(state.automationRuns||[]).find(x=>x.kind==='full_cycle');
   const scheduled=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review');
-  res.json({ok:true,scheduledExecution:true,schedulerMode:pool?'postgres_durable_queue':'in_process_fallback',scheduleHours:24,schedulerNote:pool?'PostgreSQL-backed scheduled jobs are checked every 15 seconds, with persistent leases, idempotency and retries.':'Local development fallback checks every 15 minutes; hosted production requires PostgreSQL.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
+  res.json({ok:true,scheduledExecution:true,schedulerMode:pool?'postgres_durable_queue':'in_process_fallback',scheduleHours:24,schedulerNote:pool?'The worker checks the queue every minute.':'Local development fallback checks every 15 minutes.',lastScheduledRun:scheduled||null,lastRun:latest||null,...snapshot});
 });
 app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
   if (!pool || !storageReady) return res.status(503).json({ok:false,workerReady:false,reason:'PostgreSQL storage is required for durable scheduled execution.'});
@@ -2691,14 +2917,18 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
   try{speed=await pageSpeedReport({url:target,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})}catch(error){dataGaps.push('PageSpeed refresh unavailable: '+String(error.message||'unknown error').slice(0,180))}
   if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw new Error('OpenAI is not configured for scheduled SEO planning.');
   const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverage:audit.coverageNote,
+  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverageNote:audit.coverageNote,
    pages:(audit.pages||[]).slice(0,15).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
-   crawlFindings:(audit.issues||[]).slice(0,50),
-   searchConsole:gsc?{siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.clicks,impressions:gsc.impressions,ctr:gsc.ctr,averagePosition:gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:null,
-   pageSpeed:speed?{scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:null,dataGaps};
-  completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},max_completion_tokens:3000,
-   messages:[{role:'system',content:'You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. Return JSON only.'},
-   {role:'user',content:'Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence: '+JSON.stringify(evidence)}]});
+   findings:(audit.issues||[]).slice(0,50),
+   integrations:{searchConsole:gsc?{available:true,siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.totals?.clicks??gsc.clicks,impressions:gsc.totals?.impressions??gsc.impressions,ctr:gsc.totals?.ctr??gsc.ctr,averagePosition:gsc.totals?.position??gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:{available:false},
+   pageSpeed:speed?{available:true,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:{available:false}},dataGaps};
+  const system='You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. If evidence was omitted due to size, mention that in dataGaps. Return JSON only.';
+  const prompt='Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence:';
+  completion=await client.chat.completions.create({
+    model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},
+    max_completion_tokens:Math.min(3000,Number(process.env.AI_MAX_OUTPUT_TOKENS||5000)),
+    messages:buildGrowthPlanMessages(system,prompt,evidence,getAiMaxInputChars())
+  });
   const plan=JSON.parse(String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim());
   if(!Array.isArray(plan.actions))throw new Error('Scheduled SEO plan did not include an actions array.');
   const next=structuredClone(state);next.seoAudits=[audit,...(next.seoAudits||[])].slice(0,20);
@@ -2838,6 +3068,8 @@ async function processDurableScheduledJobs() {
           if (automationCycleRunning) throw new Error('Manual cycle in progress');
           await saveQueue;
           result = await executeSafeInternalTaskPlan(job.payload || {});
+        } else if (job.job_type === 'workspace.self_improvement') {
+          result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || []),benchmark:agentBenchmarkReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
         } else if (job.job_type === 'workspace.review') {
           result = await runScheduledAgentCycle(job.payload?.trigger || 'durable_worker');
         } else if (job.job_type === 'seo.review') {
@@ -2873,6 +3105,7 @@ async function enqueueDurableScheduledJobs() {
       [queue.enqueue('hayspear.search', {}, 'hayspear-search:v2:' + dayBucket + ':' + (state.googleOAuth?.connectedAt || 'service'))] : []),
     queue.enqueue('seo.monitoring',{},'seo-monitoring:'+Math.floor(Date.now()/900000)),
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
+    ...(selfImprovementShadowEnabled() ? [queue.enqueue('workspace.self_improvement', {}, 'workspace-self-improvement:v1:' + dayBucket)] : []),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
     queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
   ]);
@@ -2888,9 +3121,11 @@ function startAgentScheduler() {
     return;
   }
   let ticking = false;
+  workerPulse.enabled = true;
   const tick = async () => {
     if (ticking || !storageReady) return;
     ticking = true;
+    workerPulse.started = Date.now();
     try {
       await enqueueDurableScheduledJobs();
       if (!automationCycleRunning) {
@@ -2899,9 +3134,18 @@ function startAgentScheduler() {
           console.error('Evidence scheduling failed:', error.message));
       }
       await processDurableScheduledJobs();
+      const firstPoll = !workerPulse.success;
+      workerPulse.success = Date.now();
+      workerPulse.error = false;
+      // One compact, non-blocking readiness record per worker start. No task or customer text.
+      if (firstPoll) readActivity(pool, workerPulse, selfImprovementShadowEnabled())
+        .then(activity => console.info('Worker first poll:', JSON.stringify(activity)))
+        .catch(() => console.warn('Worker activity summary unavailable.'));
     } catch (error) {
+      workerPulse.error = true;
       console.error('Durable scheduled worker tick failed:', error.message);
     } finally {
+      workerPulse.started = null;
       ticking = false;
     }
   };
@@ -3214,6 +3458,6 @@ async function ensureSeoServiceProducts() {
   // Keep deployment additive. Do not reserialize unrelated customer state on startup.
   if(changed) state.products=next.products;
 }
-if(require.main!==module) module.exports={app,processDurableJobQueue:processDurableScheduledJobs,useTestDatabase(db){pool=db;storageReady=true;}};
+if(require.main!==module) module.exports={app,processDurableJobQueue:processDurableScheduledJobs,enqueueDurableScheduledJobs,useTestDatabase(db,fixtureTasks){pool=db;storageReady=true;if(Array.isArray(fixtureTasks))state.agentTasks=structuredClone(fixtureTasks);}};
 else initStorage().then(async () => { await ensureSeoServiceProducts(); app.listen(PORT, () => console.log('AutoRevenue AI 2.0 listening on port ' + PORT)); if(process.env.RENDER_SERVICE_NAME!=='autorevenue-ai-integration-check')startAgentScheduler(); })
   .catch(error => { console.error('Startup failed:', error); process.exit(1); });

@@ -4,8 +4,8 @@ function money(n){return new Intl.NumberFormat('en-US',{style:'currency',currenc
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function headers(){return {'Content-Type':'application/json','Authorization':'Bearer '+token}}
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{...headers(),...(opts.headers||{})}}),j=await r.json().catch(()=>({}));if(r.status===401){logoutLocal();throw Error('Session expired. Sign in again.')}if(!r.ok)throw Error(j.error||'Request failed');return j}
-function showLogin(){$('#login-screen').classList.remove('hidden');$('#app').classList.add('hidden')}
-function showApp(){$('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden')}
+function showLogin(){if(liveRequest){liveRequest.abort();liveRequest=null;$('#live-refresh').disabled=false;}$('#login-screen').classList.remove('hidden');$('#app').classList.add('hidden')}
+function showApp(){$('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden');refreshLiveActivity()}
 function logoutLocal(){token='';sessionStorage.removeItem(KEY);showLogin()}
 async function loadState(){state=await api('/api/state');state.settings=state.settings||{};render();await checkSystem();await verifyCheckoutReturn()}
 async function verifyCheckoutReturn(){
@@ -51,7 +51,7 @@ $('#test-ai').addEventListener('click',async()=>{
   status.className='warn';
  }finally{button.disabled=false}
 });
-function view(name){if(name==='logs')refreshLogs();if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',logs:'System Logs',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
+function view(name){if(name==='logs')refreshLogs();if(name==='seo'){loadSeoAudits();loadSeoIntegrations();loadSeoReportHistory();} $$('.view').forEach(x=>x.classList.add('hidden'));const target=$('#view-'+name);if(!target){console.error('Unknown workspace view:',name);return;}target.classList.remove('hidden');if(name==='dashboard')refreshLiveActivity();$$('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===name));const names={dashboard:'Command Center',leads:'Buyer Leads',suppliers:'Supplier Partners',opportunities:'Opportunity Finder',content:'Content Studio',seo:'SEO Super Agent',campaigns:'Campaign Planner',revenue:'Revenue & Profit',approvals:'Approval Queue',logs:'System Logs',golf:'Golf Gear Opportunities',commerce:'Products & Checkout',settings:'Settings'};$('#page-title').textContent=names[name]||'Command Center'}
 $$('.nav').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)view(b.dataset.view);}));
 
 
@@ -410,22 +410,47 @@ function renderAgentSnapshot(snapshot,lastRun){
  $('#agent-queue-count').textContent=tasks.length+' items';
  $('#agent-state').textContent=tasks.length?'ATTENTION REQUIRED':'REVIEW COMPLETE';
  $('#agent-state').className='agent-state '+(tasks.length?'attention':'ready');
- $('#agent-last-run').textContent=lastRun?.created?'Last review · '+new Date(lastRun.created).toLocaleString():'Status refreshed · '+new Date(snapshot?.generatedAt||Date.now()).toLocaleString();
+ $('#agent-last-run').textContent=lastRun?.created?(lastRun.kind==='scheduled_review'?'Last scheduled review · ':'Last manual review · ')+new Date(lastRun.created).toLocaleString():'No review recorded yet';
  const scheduleMode=snapshot?.schedulerMode; $('#agent-schedule-status').textContent=scheduleMode==='postgres_durable_queue'?'Daily workspace review · PostgreSQL job queue':scheduleMode==='in_process_fallback'?'Scheduler fallback only · durable production queue unavailable':'Scheduler status could not be verified';
  $('#agent-priority-title').textContent=top?top.title:'No urgent internal tasks found';
  $('#agent-priority-detail').textContent=top?top.detail:'The current review found no delivery issues or pending approvals. Review opportunities to choose a growth experiment.';
  $('#agent-work-queue').innerHTML=byUrgency.length?byUrgency.slice(0,12).map((task,i)=>'<article class="agent-task"><span class="agent-task-rank">'+(i+1)+'</span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.detail)+'</p><small>'+esc(String(task.type||'review').replaceAll('_',' '))+' · '+esc(task.priorityBand||'Unscored')+' priority ('+(Number(task.priorityScore)||0)+'/100) · Impact: '+esc(task.impact||'To assess')+' · Effort: '+esc(task.effort||'To assess')+' · Risk: '+esc(task.risk||'Review required')+'</small></div></article>').join(''):'<div class="empty">No action items found in this review. Check Opportunity Finder for the next growth experiment.</div>';
 }
+async function refreshSelfImprovement(){
+ const button=$('#improvement-refresh'),status=$('#improvement-status');
+ if(!button||!status)return;
+ button.disabled=true;status.textContent='Evaluating saved evidence…';
+ for(const id of ['evidence','baseline','candidate','schedule'])$('#improvement-'+id).textContent='—';
+ $('#improvement-result').textContent='';$('#improvement-history').textContent='';
+ for(const id of ['baseline','candidate','observed','status'])$('#benchmark-'+id).textContent='—';
+ try{
+  const data=await api('/api/admin/self-improvement'),r=data.report||{};
+  const labels={insufficient_evidence:'More evidence needed',retain_baseline:'Keep baseline',candidate_for_prospective_test:'Candidate eligible for prospective test'};
+  status.textContent=(labels[r.status]||'Evaluation unavailable')+' · Shadow only; no changes applied.';
+  $('#improvement-evidence').textContent=Number.isFinite(r.observedClosedTasks)?String(r.observedClosedTasks):'—';
+  $('#improvement-baseline').textContent=Number.isFinite(r.baselineBrier)?r.baselineBrier.toFixed(4):'—';
+  $('#improvement-candidate').textContent=Number.isFinite(r.candidateBrier)?r.candidateBrier.toFixed(4):'—';
+  $('#improvement-schedule').textContent=data.schedulerEnabled?'Enabled':'Disabled';
+  $('#improvement-result').textContent=(r.reason||r.nextAction||'')+' Error scores are retrospective; lower is better. Completion is not revenue.';
+  $('#improvement-history').textContent=(data.history||[]).length+' saved daily evaluations in recent history. No external actions or paid AI calls.';
+  const b=data.benchmark;
+  if(b?.mode==='shadow_only'){
+   const score=x=>Number.isFinite(x?.passed)&&Number.isFinite(x?.total)?x.passed+'/'+x.total:'—';
+   $('#benchmark-baseline').textContent=score(b.baseline);
+   $('#benchmark-candidate').textContent=score(b.candidate);
+   $('#benchmark-observed').textContent=Number.isFinite(b.observed?.candidateAccepted)&&Number.isFinite(b.observed?.withSavedPlan)?b.observed.candidateAccepted+'/'+b.observed.withSavedPlan:'—';
+   const saved=(data.history||[]).filter(x=>x.benchmarkStatus).length;
+   $('#benchmark-status').textContent=(b.status==='candidate_for_review'?'Candidate eligible for owner review.':'Keep baseline.')+' '+saved+' saved daily benchmarks in recent history. Synthetic contract tests only; model accuracy not measured. Prompt draft not executed; no changes applied.';
+  }
+ }catch(error){status.textContent='Evaluation unavailable: '+error.message;}
+ finally{button.disabled=false;}
+}
+$('#improvement-refresh')?.addEventListener('click',refreshSelfImprovement);
 async function refreshAgentStatus(){
  const result=await api('/api/automation/status');
- let worker=null;
- try{worker=await api('/api/automation/worker-status')}catch(error){console.warn('Durable worker status unavailable:',error.message)}
- renderAgentSnapshot(result,result.lastRun);
- if(worker?.workerReady){
-  const counts=worker.counts||{};
-  const status=$('#agent-worker-status');
-  if(status)status.textContent=(worker.evidenceWorker?'Internal evidence checks every '+worker.pollIntervalSeconds+'s · ':'Persistent worker · ')+Number(counts.queued||0)+' queued · '+Number(counts.running||0)+' running · '+Number(counts.completed||0)+' completed · '+Number(counts.failed||0)+' failed';
- }
+ const latest=[result.lastScheduledRun,result.lastRun].filter(run=>run?.created)
+  .sort((a,b)=>Date.parse(b.created)-Date.parse(a.created))[0];
+ renderAgentSnapshot(result,latest);
  await refreshPersistentAgentTasks();
  return result;
 }
@@ -484,7 +509,7 @@ $('#agent-run-now').addEventListener('click',async()=>{
 });
 $('#agent-refresh').addEventListener('click',async()=>{
  const button=$('#agent-refresh');button.disabled=true;
- try{await refreshAgentStatus();}catch(error){const out=$('#agent-run-result');out.classList.remove('hidden');out.textContent=error.message;}
+ try{await Promise.all([refreshLiveActivity(),refreshAgentStatus()]);}catch(error){const out=$('#agent-run-result');out.classList.remove('hidden');out.textContent=error.message;}
  finally{button.disabled=false;}
 });
 $('#run-automation').addEventListener('click',runAutomation);
@@ -622,6 +647,97 @@ $('#run-optimization').addEventListener('click',async()=>{
 $('#add-campaign').onclick=async()=>{const button=$('#add-campaign');if(button.disabled)return;const name=$('#campaign-name').value.trim();if(!name)return alert('Enter a campaign name.');state.campaigns.unshift({id:Date.now(),name,channel:$('#campaign-channel').value,goal:$('#campaign-goal').value,duration:$('#campaign-duration').value,plan:$('#campaign-plan').value,status:'Planned',created:new Date().toISOString()});button.disabled=true;button.textContent='Saving…';try{addActivity('Created campaign plan: '+name);await save();}catch(error){await loadState().catch(()=>{});alert('Save could not be confirmed. Check the campaign list before retrying. '+error.message);return;}finally{button.disabled=false;button.textContent='Create campaign plan';}$('#campaign-name').value='';$('#campaign-goal').value='';$('#campaign-plan').value=''};
 $('#add-entry').onclick=async()=>{const amount=Number($('#entry-amount').value);if(!Number.isFinite(amount)||amount<=0)return alert('Enter an amount greater than zero.');state.revenue.push({id:Date.now(),type:$('#entry-type').value,amount,source:$('#entry-source').value||'Unspecified',date:$('#entry-date').value||new Date().toISOString().slice(0,10)});addActivity('Recorded '+$('#entry-type').value.toLowerCase()+' of '+money(amount));await save();$('#entry-amount').value='';$('#entry-source').value=''};
 $('#save-settings').onclick=async()=>{state.settings={...state.settings,niche:$('#setting-niche').value,monthlyGoal:Number($('#setting-goal').value)||0,autonomy:$('#setting-autonomy').value,strategies:[...$$('.strategy:checked')].map(x=>x.value)};addActivity('Updated workspace settings');await save();alert('Settings saved.')};
+// Read-only owner activity. Refresh independently of the editor and work queue
+// so a background poll never replaces an unsaved field or resets keyboard focus.
+let liveRequest;
+const activityNames = {
+ 'workspace.review':'Workspace review', 'seo.review':'AutoRevenue SEO review',
+ 'seo.monitoring':'SEO monitoring', 'seo.metadata':'SEO metadata',
+ 'workspace.evidence':'Evidence check', 'workspace.self_improvement':'Self-improvement',
+ 'hayspear.search':'Hayspear Search Console'
+};
+function activityTime(value, clockOnly=false){
+ if(!value || !Number.isFinite(new Date(value).getTime()))return 'Time unavailable';
+ return new Date(value).toLocaleString(undefined,{
+  ...(clockOnly?{}:{month:'short',day:'numeric'}),hour:'numeric',minute:'2-digit',timeZoneName:'short'
+ });
+}
+function activityOutcome(job){
+ if(job.outcome==='queued' && job.due)return 'Queued for '+activityTime(job.due);
+ if(job.outcome==='completed'){
+  if(job.type==='workspace.self_improvement')return 'Evaluated in shadow mode'+(job.observations==null?'':' · '+job.observations+' closed tasks');
+  if(job.type==='seo.monitoring' && job.processed!=null)return job.processed+' audits completed';
+  if(job.type==='seo.metadata')return 'Check finished';
+ }
+ return ({checked:'Checked · no audits completed',skipped:'Skipped',not_due:'Checked · not due',
+   reconnect:'Google authorization failed',failed:'Failed',running:'Running',queued:'Queued',
+   completed:'Completed'})[job.outcome]||'Unverified';
+}
+function activityReview(review){
+ if(!review)return 'No completed review recorded';
+ const when=activityTime(review.at);
+ if(review.type==='workspace.review')return when+'\n'+(review.tasks??'—')+' action items · '+(review.planPrepared?'Plan prepared':'No new plan');
+ const source={fresh:'Fresh Search Console data',saved:'Saved Search Console data',unavailable:'Search Console unavailable'};
+ return when+'\n'+(review.pages??'—')+' pages · '+(review.created??'—')+' new tasks\n'+source[review.search];
+}
+function renderLiveActivity(data){
+ const say=(id,value)=>{$('#live-'+id).textContent=value;};
+ const list=$('#live-jobs');
+ list.replaceChildren();
+ const active=['online','working'].includes(data?.worker);
+ const labels={online:data?.queued?'Worker online · Jobs queued':'Worker online · Waiting for work',
+  working:'Work in progress',starting:'Worker starting',disabled:'Worker disabled',
+  delayed:'Worker check delayed',error:'Worker check failed',unknown:'Waiting for a check-in'};
+ $('#live-activity').dataset.tone=active?'online':data?.worker==='starting'?'waiting':'warning';
+ say('title',labels[data?.worker]||'Activity unavailable');
+ say('poll',data?[
+   data.lastPoll?'Last queue check '+activityTime(data.lastPoll):'No confirmed queue check since startup',
+   data.running+' running',data.queued+' queued',...(data.expired?[data.expired+' expired leases']:[])
+ ].join(' · '):'Could not verify worker status. Refresh to try again.');
+ const jobs=data?.jobs||[];
+ const alerts=jobs.filter(j=>['failed','reconnect'].includes(j.outcome)).map(j=>
+   (activityNames[j.type]||'Job')+' failed '+activityTime(j.at)+'. '+
+   (j.outcome==='reconnect'?'Reconnect the correct Google account in AutoRevenue SEO.':'Check the job before retrying.'));
+ const review=jobs.find(j=>j.type==='workspace.review');
+ if(review?.outcome==='not_due')alerts.push('The last daily check ran before 24 hours had passed. It skipped the workspace review.');
+ if(data && !data.shadowEnabled)alerts.push('Daily self-improvement checks are off.');
+ say('alerts',alerts.join('\n'));
+ $('#live-alerts').classList.toggle('hidden',!alerts.length);
+ for(const [id,type] of [['workspace','workspace.review'],['seo','seo.review']]){
+  say(id,data?activityReview(data.reviews.find(r=>r.type===type)):'History unavailable');
+ }
+ say('next',active?'Next scheduled checks · SEO monitoring around '+activityTime(data.nextMonitoringCheck)+
+  ' · Daily jobs around '+activityTime(data.nextDailyCheck):'');
+ for(const job of jobs){
+  const item=document.createElement('li'),time=document.createElement('small');
+  item.textContent=(activityNames[job.type]||'Job')+' · '+activityOutcome(job);
+  time.textContent=activityTime(job.at);
+  item.append(time);list.append(item);
+ }
+ $('#live-details').classList.toggle('hidden',!jobs.length);
+ say('as-of',data?'Updated '+activityTime(data.asOf,true)+' · Refreshes every minute':'Automatic retry in one minute');
+}
+async function refreshLiveActivity(){
+ if(!token||liveRequest||document.hidden||$('#app').classList.contains('hidden')||$('#view-dashboard').classList.contains('hidden'))return;
+ const current=token,controller=new AbortController();
+ liveRequest=controller;
+ const button=$('#live-refresh');
+ button.disabled=true;
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const data=await api('/api/admin/agent-activity',{cache:'no-store',signal:controller.signal});
+  if(token===current)renderLiveActivity(data);
+ }catch{
+  if(token===current && liveRequest===controller)renderLiveActivity(null);
+ }finally{
+  clearTimeout(timeout);
+  if(liveRequest===controller){button.disabled=false;liveRequest=null;}
+ }
+}
+$('#live-refresh').addEventListener('click',refreshLiveActivity);
+document.addEventListener('visibilitychange',refreshLiveActivity);
+setInterval(refreshLiveActivity,60000);
+
 async function start(){if(!token){showLogin();return}try{showApp();await loadState();try{await refreshAgentStatus()}catch(agentError){console.warn('Agent status refresh failed:',agentError.message)}}catch{showLogin()}}start();
 
 $('#commerce-create').onclick=async()=>{

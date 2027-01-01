@@ -129,3 +129,25 @@ test('broken internal link diagnostics do not flag successful or uncrawled targe
   ]);
   assert.deepEqual(findings, []);
 });
+
+test('read-only validation fetches approved deep pages directly and records redirects and blocked pages', async () => {
+  const { inspectApprovedPages } = require('../lib/seo-crawler');
+  const root = 'https://example.com/';
+  const product = root + 'catalog/parts/adapter';
+  const old = root + 'catalog/old';
+  const moved = root + 'catalog/new';
+  const blocked = root + 'private/item';
+  const visited = [];
+  const result = await inspectApprovedPages(root, [product, old, blocked, product], async (url, _redirects, allowed) => {
+    visited.push(url.href);
+    if (url.pathname === '/robots.txt') return {status:200,body:'User-agent: *\nDisallow: /private'};
+    assert.equal(allowed(new URL(blocked)),false);
+    assert.equal(allowed(new URL(moved)),true);
+    return {status:200,headers:{'content-type':'text/html'},body:'<title>Adapter</title>',finalUrl:url.href===old?moved:url.href};
+  });
+  assert.deepEqual(visited,[root+'robots.txt',product,old]);
+  assert.equal(result.pagesCrawled,2);
+  assert.deepEqual(result.pages.map(page=>[page.url,page.resolvedUrl,page.title]),[[product,product,'Adapter'],[old,moved,'Adapter']]);
+  assert.equal(result.errors[0].url,blocked);
+  assert.match(result.errors[0].message,/robots.txt/);
+});
