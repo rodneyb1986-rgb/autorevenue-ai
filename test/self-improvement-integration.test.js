@@ -87,8 +87,38 @@ test('owner-authenticated shadow evaluation, durable deduplication, history and 
  assert.deepEqual(actual.tasks.map(x=>({id:x.id,status:x.status})).sort((a,b)=>a.id.localeCompare(b.id)),
    tasks.map(x=>({id:x.id,status:x.status})).sort((a,b)=>a.id.localeCompare(b.id)));
  assert.equal((await (await request(endpoint,token)).json()).history.length,1);
+ // Reuse the temporary job ledger to test the owner dashboard without live data.
+ const activityPath='/api/admin/agent-activity';
+ assert.equal((await request(activityPath)).status,401);
+ assert.equal((await request(activityPath,'invalid')).status,401);
+ await db.query(`INSERT INTO pg_temp.autorevenue_ai_jobs
+  (job_type,status,run_at,created_at,completed_at,result,last_error) VALUES
+  ('workspace.review','completed',now(),now()-interval '1 day',now()-interval '1 day',$1,null),
+  ('workspace.review','completed',now(),now(),now(),'{"skipped":true,"reason":"not_due"}',null),
+  ('seo.review','completed',now(),now(),now(),$2,null),
+  ('seo.monitoring','completed',now(),now(),now(),'{"processed":0}',null),
+  ('hayspear.search','failed',now(),now(),null,null,'invalid_grant do-not-return'),
+  ('workspace.evidence','queued',now(),now(),null,null,null)`,
+  [{run:{counts:{tasks:5},taskPlanning:{prepared:true,title:'do-not-return'}}},
+   {run:{createdTasks:6,evidenceScope:{pagesSampled:12,gscSource:'saved'},actions:['do-not-return']}}]);
+ const response=await request(activityPath,token);
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('cache-control'),'no-store');
+ const activity=await response.json();
+ assert.equal(activity.worker,'disabled'); // Importing the server never starts the timer.
+ assert.equal(activity.queued,1);
+ assert.equal(activity.running,0);
+ const outcome=type=>activity.jobs.find(j=>j.type===type).outcome;
+ assert.equal(outcome('workspace.review'),'not_due');
+ assert.equal(outcome('seo.monitoring'),'checked');
+ assert.equal(outcome('workspace.self_improvement'),'skipped');
+ assert.equal(outcome('hayspear.search'),'reconnect');
+ assert.equal(activity.reviews.find(r=>r.type==='workspace.review').tasks,5);
+ assert.equal(activity.reviews.find(r=>r.type==='seo.review').pages,12);
+ assert.doesNotMatch(JSON.stringify(activity),/do-not-return|invalid_grant|fixture-tomorrow/);
  await request('/api/logout',token,{});
  assert.equal((await request(endpoint,token)).status,401);
+ assert.equal((await request(activityPath,token)).status,401);
 });
 
 test('dashboard evaluation shows candidate and handles errors using text only',async()=>{
