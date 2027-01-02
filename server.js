@@ -346,6 +346,7 @@ async function initStorage() {
     await pool.query('DELETE FROM autorevenue_ai_sessions WHERE expires_at < now()');
     storageReady = true;
     console.log('Persistent PostgreSQL storage connected.');
+    ownerMetadata.reportCounts(pool).catch(()=>console.warn('Owner metadata checks unavailable.'));
   } else {
     try { state = cleanState(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch { state = structuredClone(DEFAULT_STATE); }
     storageReady = true;

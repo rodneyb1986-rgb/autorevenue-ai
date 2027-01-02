@@ -59,3 +59,19 @@ test('owner-only publish, public page, replay protection and rollback on isolate
  assert.equal(await (await fetch(base)).text(),source(url));
  assert.equal((await post('publish',c)).status,409);
 });
+test('explain ineligible owner actions without disclosing other tenants or offering a write',()=>{
+ for(const [reason,edit] of [
+  ['paused',r=>r.enabled=false],['audit',r=>r.missing=true],
+  ['other',(r,a)=>a.draft.draftType='technical_change'],
+  ['length',(r,a)=>a.draft.items[0].titleTag='x'.repeat(61)],
+  ['approval',(r,a)=>delete a.implementationPlan.ownerApprovedAt],
+  ['inputs',(r,a)=>a.draft.items[0].ownerInputsRequired=['missing']],
+  ['target',r=>r.pages=[]],['scope',(r,a)=>a.draft.items[0].targetUrl='https://example.invalid/']
+ ]){
+  const r=fixture(),blocked=[];
+  edit(r,r.payload.actions[0]);
+  assert.deepEqual(choices([r,{...r,email:'other@example.org'}],source,blocked),[]);
+  assert.deepEqual(blocked.map(x=>x.reason),[reason]);
+  assert.ok(!JSON.stringify(blocked).includes('example.invalid'));
+ }
+});
