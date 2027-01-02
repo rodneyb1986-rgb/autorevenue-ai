@@ -180,6 +180,9 @@ app.use((req, res, next) => {
   if (normalizedUrl) return res.redirect(301, normalizedUrl);
   next();
 });
+const ownerMetadata=require('./lib/owner-metadata');
+ownerMetadata.mount(app,{pool:()=>storageReady?pool:null,auth:requireAuth,
+  limit:limited('owner-metadata',20,60000),allowed:requireSeoFunctionLevel('onPage',2)});
 app.use(express.static(PUBLIC, { index: false }));
 
 let pool = null;
@@ -265,6 +268,7 @@ async function initStorage() {
     await pool.query('CREATE TABLE IF NOT EXISTS autorevenue_ai_sessions (token_hash text PRIMARY KEY, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_system_logs (id bigserial PRIMARY KEY, level text NOT NULL, source text NOT NULL, event text NOT NULL, message text NOT NULL, details jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now())");
     await pool.query('CREATE INDEX IF NOT EXISTS autorevenue_ai_system_logs_created_idx ON autorevenue_ai_system_logs(created_at DESC)');
+    await pool.query(ownerMetadata.schema);
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_repo_executions (id uuid PRIMARY KEY, repository text NOT NULL, branch text NOT NULL, file_path text NOT NULL, target_url text NOT NULL, original_content text NOT NULL, updated_content text NOT NULL, commit_sha text, status text NOT NULL CHECK (status IN ('pending','committed','unchanged','failed')), error_message text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
     await pool.query("CREATE TABLE IF NOT EXISTS autorevenue_ai_seo_auto_runs (id uuid PRIMARY KEY, status text NOT NULL CHECK (status IN ('running','completed','failed')), started_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, result jsonb, error_message text)");
     await pool.query(membership.schema);
