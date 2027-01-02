@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { TARGETS: SEO_AUTO_PUBLISH_TARGETS, runAutoSeoMetadataCycle, validateProductionConfig } = require('./lib/seo-auto-publisher');
+const { TARGETS: SEO_AUTO_PUBLISH_TARGETS } = require('./lib/seo-auto-publisher');
 const { crawlWebsite, inspectApprovedPages } = require('./lib/seo-crawler');
 const { searchConsoleProperties, searchConsoleReport, pageSpeedReport } = require('./lib/seo-google');
 const { buildKeywordOpportunities, matchTopicToSearchConsole } = require('./lib/seo-keyword-opportunities');
@@ -2750,17 +2750,18 @@ app.get('/api/automation/worker-status', requireAuth, async (req,res) => {
   }
 });
 app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6, 60*60*1000), async (req,res) => {
-  if (automationCycleRunning) return res.status(409).json({error:'An automation cycle is already running. Refresh the status in a moment.'});
+  if (automationCycleRunning||scheduledAgentCycleRunning) return res.status(409).json({error:'An automation cycle is already running. Refresh the status in a moment.'});
   automationCycleRunning=true;
   try {
     const snapshot=buildAutomationSnapshot(state);
     const now=new Date().toISOString();
     const run={id:crypto.randomUUID(),kind:'full_cycle',status:'Completed · review tasks generated',created:now,counts:snapshot.counts,modules:Object.keys(snapshot.modules),scheduledExecution:false};
     const next=syncPersistentAgentTasks(snapshot,structuredClone(state));
+    const targets=localOps.prepare(next.agentTasks,ownerConfig(),now);
     await saveState(next);
-    const planning=await prepareHighestPriorityTaskPlan(state.agentTasks||[]).catch(error=>{console.error('Agent task planning failed:',error.message);return {prepared:false,reason:'planning_error'};});
+    const planning={prepared:targets.length>0,count:targets.length};
     run.taskPlanning=planning;
-    const execution=await executeSafeInternalTaskPlan().catch(error=>{console.error('Safe internal task execution failed:',error.message);return {executed:false,reason:'execution_error'};});
+    const execution=ownerRevenue()&&targets.length?await executeSafeInternalTaskPlan(targets[0]):{executed:false,reason:'no_new_target'};
     run.taskExecution=execution;
     const finalState=structuredClone(state);
     finalState.automationRuns=[run,...(finalState.automationRuns||[])].slice(0,50);
@@ -2772,42 +2773,6 @@ app.post('/api/automation/run-cycle', requireAuth, limited('automation-cycle', 6
     res.status(500).json({error:'Automation cycle failed. Check the test service logs.'});
   } finally { automationCycleRunning=false; }
 });
-
-
-async function prepareHighestPriorityTaskPlan(tasks) {
-  if (!pool || !process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) {
-    return { prepared:false, reason:'ai_or_persistent_storage_not_configured' };
-  }
-  const task=[...(tasks||[])]
-    .filter(item=>!item.plan && ['New','In progress'].includes(item.status))
-    .sort((a,b)=>(Number(b.priorityScore)||0)-(Number(a.priorityScore)||0))[0];
-  if (!task) return { prepared:false, reason:'no_unplanned_eligible_task' };
-
-  // Enforce a separate durable daily budget bucket for background agent planning.
-  const maxRequests=parseDailyLimit(process.env.AI_MAX_REQUESTS_PER_DAY);
-  const budget=await pool.query(
-    "INSERT INTO autorevenue_ai_rate_limits (bucket_key, hit_count, reset_at) VALUES ('ai-daily-budget:shared', 1, now() + ($1 * interval '1 millisecond')) ON CONFLICT (bucket_key) DO UPDATE SET hit_count = CASE WHEN autorevenue_ai_rate_limits.reset_at <= now() THEN 1 ELSE autorevenue_ai_rate_limits.hit_count + 1 END, reset_at = CASE WHEN autorevenue_ai_rate_limits.reset_at <= now() THEN now() + ($1 * interval '1 millisecond') ELSE autorevenue_ai_rate_limits.reset_at END RETURNING hit_count",
-    [DAY_MS]
-  );
-  if (Number(budget.rows[0]?.hit_count||0)>maxRequests) return { prepared:false, reason:'daily_ai_request_limit_reached' };
-
-  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI, {apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-  const system='You are AutoRevenue AI, an approval-first operations planner. Return only valid JSON. Create a practical, low-cost internal work plan. Do not invent facts, market research, prices, customer demand, or results. Default to $0 spend and no external contact or publication. Any step involving money, publishing, outreach, sharing data, or purchases must be marked approvalRequired=true and must not be executed.';
-  const prompt='Prepare a work plan for this highest-priority saved task. Title: '+task.title+'. Details: '+task.detail+'. Type: '+task.type+'. Return JSON with exactly: operation (string; must be review_workspace_evidence), objective (string), assumptions (array of strings), steps (array of 3-6 objects with step, ownerAction, successCheck, approvalRequired boolean), successMetric (string), target (string), budgetCapUsd (number; must be 0), timeboxDays (integer 1-14), risks (array of strings), nextAction (string). First action must be achievable without spending money or contacting anyone.';
-  const completion=await client.chat.completions.create({model:process.env.OPENAI_MODEL,messages:[{role:'system',content:system},{role:'user',content:prompt}],max_completion_tokens:1400});
-  let raw=completion.choices?.[0]?.message?.content?.trim()||'';
-  raw=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
-  const plan=validateAgentPlan(JSON.parse(raw));
-  const next=structuredClone(state),saved=(next.agentTasks||[]).find(item=>item.id===task.id);
-  if (!saved || saved.plan || !['New','In progress'].includes(saved.status)) return { prepared:false, reason:'task_changed_before_plan_save' };
-  const now=new Date().toISOString();
-  saved.plan={...plan,createdAt:now,generatedBy:'scheduled_agent'};
-  saved.updatedAt=now;
-  saved.executionLog=[{at:now,event:'autonomous_plan_prepared',status:saved.status,note:'Agent prepared a no-spend internal plan. No external action was taken.'},...(saved.executionLog||[])].slice(0,50);
-  await saveState(next);
-  await recordAIUsage(completion,'Scheduled agent task plan');
-  return {prepared:true,taskId:saved.id,title:saved.title};
-}
 
 
 async function executeSafeInternalTaskPlan(target) {
@@ -2865,7 +2830,11 @@ async function executeSafeInternalTaskPlan(target) {
 }
 
 let scheduledAgentCycleRunning = false;
+const localOps=require('./lib/owner-operations');
+const ownerConfig=()=>state.settings?.automation||DEFAULT_AUTOMATION_SETTINGS;
+const ownerRevenue=()=>ownerConfig().masterEnabled!==false&&ownerConfig().departments?.revenue>=2;
 async function runScheduledAgentCycle(trigger='interval') {
+  if(ownerConfig().masterEnabled===false||automationCycleRunning)return {skipped:true,reason:'paused_or_busy'};
   if (scheduledAgentCycleRunning || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
   const previous=(state.automationRuns||[]).find(x=>x.kind==='scheduled_review' && x.taskPlanning?.reason!=='planning_error');
   const due=!previous || Date.now()-Date.parse(previous.created||0)>=24*60*60*1000;
@@ -2876,12 +2845,20 @@ async function runScheduledAgentCycle(trigger='interval') {
     const now=new Date().toISOString();
     const run={id:crypto.randomUUID(),kind:'scheduled_review',trigger,status:'Completed · scheduled workspace review',created:now,counts:snapshot.counts,modules:Object.keys(snapshot.modules),tasks:snapshot.tasks.slice(0,50),executionMode:'approval_first_internal_only',externalMessagesSent:0,paidActions:0,customerDataShared:0,contentPublished:0};
     const next=syncPersistentAgentTasks(snapshot,structuredClone(state));
+    const targets=localOps.prepare(next.agentTasks,ownerConfig(),now);
     await saveState(next);
-    const planning=await prepareHighestPriorityTaskPlan(state.agentTasks||[]);
+    const planning={prepared:targets.length>0,count:targets.length};
     run.taskPlanning=planning;
+    run.executionMode='local_evidence';
+    run.results=[];
+    for(const target of targets){
+      if(!ownerRevenue())break;
+      run.results.push(await executeSafeInternalTaskPlan(target));
+    }
+    run.verifiedBriefs=run.results.filter(r=>r.verified).length;
     const finalState=structuredClone(state);
     finalState.automationRuns=[run,...(finalState.automationRuns||[])].slice(0,50);
-    finalState.activity=[{message:'Scheduled agent review completed '+snapshot.counts.tasks+' internal action items; '+(planning.prepared?'prepared a no-spend plan for the highest-priority task':'no task plan prepared')+'; no external actions taken.',at:now},...(finalState.activity||[])].slice(0,40);
+    finalState.activity=[{message:'Daily review found '+snapshot.counts.tasks+' work items and verified '+run.verifiedBriefs+' new evidence briefs.',at:now},...(finalState.activity||[])].slice(0,40);
     await saveState(finalState);
     console.log('Scheduled agent review completed:',JSON.stringify({trigger,runId:run.id,tasks:snapshot.counts.tasks,taskPlanning:planning}));
     return {ok:true,run};
@@ -2892,13 +2869,14 @@ async function runScheduledAgentCycle(trigger='interval') {
 }
 let scheduledSeoReviewRunning = false;
 async function runScheduledSeoReviewIfDue(trigger='interval') {
+ if(!seoPermission(ownerConfig(),'audit',1).enabled)return {skipped:true,reason:'paused'};
  if(scheduledSeoReviewRunning||!pool||!storageReady)return {skipped:true,reason:'busy_or_storage_not_ready'};
  const intervalDays=Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7)));
  const previous=(state.seoAutoReviewRuns||[]).find(x=>x.status==='completed');
  if(previous&&Date.now()-Date.parse(previous.completedAt||previous.startedAt||0)<intervalDays*86400000)return {skipped:true,reason:'review_interval_not_due'};
  scheduledSeoReviewRunning=true;
  const runId=crypto.randomUUID(),startedAt=new Date().toISOString(),target='https://autorevenueai.com/';
- let audit=null,gsc=null,speed=null,completion=null,gscSource='unavailable';const dataGaps=[];
+ let audit=null,gsc=null,speed=null,gscSource='unavailable';const dataGaps=[];
  try{
   audit=await crawlWebsite(target);
   const siteUrl=String(process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL||'sc-domain:autorevenueai.com').trim();
@@ -2920,22 +2898,7 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
    if(gsc)gscSource='saved';
   }
   try{speed=await pageSpeedReport({url:target,apiKey:process.env.GOOGLE_PAGESPEED_API_KEY})}catch(error){dataGaps.push('PageSpeed refresh unavailable: '+String(error.message||'unknown error').slice(0,180))}
-  if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw new Error('OpenAI is not configured for scheduled SEO planning.');
-  const OpenAI=require('openai'),client=createBudgetedOpenAI(OpenAI,{apiKey:process.env.OPENAI_API_KEY,timeout:90000});
-  const evidence={target:audit.target,crawlDate:audit.startedAt,pagesSampled:audit.pagesCrawled,coverageNote:audit.coverageNote,
-   pages:(audit.pages||[]).slice(0,15).map(p=>({url:p.url,status:p.status,title:p.title,h1:p.h1,canonical:p.canonical,robots:p.robots,issues:(p.issues||[]).map(i=>({severity:i.severity,code:i.code,message:i.message}))})),
-   findings:(audit.issues||[]).slice(0,50),
-   integrations:{searchConsole:gsc?{available:true,siteUrl:gsc.siteUrl,startDate:gsc.startDate,endDate:gsc.endDate,clicks:gsc.totals?.clicks??gsc.clicks,impressions:gsc.totals?.impressions??gsc.impressions,ctr:gsc.totals?.ctr??gsc.ctr,averagePosition:gsc.totals?.position??gsc.averagePosition,queryRows:(gsc.queryRows||[]).slice(0,35),keywordOpportunities:(gsc.keywordOpportunities||[]).slice(0,20),pageRows:(gsc.pageRows||[]).slice(0,30)}:{available:false},
-   pageSpeed:speed?{available:true,scores:speed.scores,labMetrics:speed.labMetrics,fieldData:speed.fieldData,opportunities:(speed.opportunities||[]).slice(0,10)}:{available:false}},dataGaps};
-  const system='You are AutoRevenue AI SEO Super Agent. Analyze only supplied evidence. Do not invent rankings, search volume, traffic, backlinks, competitor facts, revenue, or conversion rates. Prioritize organic traffic and qualified sales. If evidence was omitted due to size, mention that in dataGaps. Return JSON only.';
-  const prompt='Create a weekly SEO action plan for autorevenueai.com using this evidence. Use Search Console queries and page rows when present. Give at most 6 actions. Each action must have category (technical|content|internal_links|performance|measurement|research), title, rationale, evidence, affectedUrls (only supplied URLs), priority (Critical|High|Medium|Low), confidence (High|Medium|Low), effort (S|M|L), steps (2-4 strings), validation, and kpi. Return exactly {executiveSummary:string,dataGaps:string[],actions:[...]}. Every recommendation is advisory and requires owner approval before changes are made. Evidence:';
-  completion=await client.chat.completions.create({
-    model:process.env.OPENAI_MODEL,response_format:{type:'json_object'},
-    max_completion_tokens:Math.min(3000,Number(process.env.AI_MAX_OUTPUT_TOKENS||5000)),
-    messages:buildGrowthPlanMessages(system,prompt,evidence,getAiMaxInputChars())
-  });
-  const plan=JSON.parse(String(completion.choices&&completion.choices[0]&&completion.choices[0].message&&completion.choices[0].message.content||'').trim());
-  if(!Array.isArray(plan.actions))throw new Error('Scheduled SEO plan did not include an actions array.');
+  const plan=localOps.seoPlan(audit,gsc,speed);
   const next=structuredClone(state);next.seoAudits=[audit,...(next.seoAudits||[])].slice(0,20);
   if(gsc&&gsc.fetchedAt)next.seoSearchConsoleReports=[gsc,...(next.seoSearchConsoleReports||[]).filter(x=>x.fetchedAt!==gsc.fetchedAt)].slice(0,30);
   if(speed)next.seoPageSpeedReports=[speed,...(next.seoPageSpeedReports||[])].slice(0,30);
@@ -2964,7 +2927,7 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
   next.seoStrategyReports=[report,...(next.seoStrategyReports||[])].slice(0,20);
   next.seoAutoReviewRuns=[report,...(next.seoAutoReviewRuns||[])].slice(0,20);
   next.activity=[{message:'Scheduled SEO review completed for autorevenueai.com: '+audit.pagesCrawled+' pages crawled, '+actions.length+' actions prepared, '+createdTasks+' new approval tasks; no site changes published.',at:report.completedAt},...(next.activity||[])].slice(0,40);
-  await saveState(next);await recordAIUsage(completion,'Scheduled weekly SEO review');
+  await saveState(next);
   console.log('Scheduled AutoRevenue AI SEO review completed:',JSON.stringify({runId,pages:audit.pagesCrawled,actions:actions.length,createdTasks,gscSource,gscAvailable:Boolean(gsc)}));
   return {ok:true,run:report};
  }catch(error){
@@ -2977,27 +2940,21 @@ async function runScheduledSeoReviewIfDue(trigger='interval') {
 let autoSeoMetadataCycleRunning = false;
 async function runAutoSeoMetadataIfDue(trigger='interval') {
   if (autoSeoMetadataCycleRunning || !pool || !storageReady) return { skipped:true, reason:'busy_or_storage_not_ready' };
-  try { validateProductionConfig(process.env); }
-  catch (error) { console.warn('Automatic SEO publishing skipped:', error.message); return { skipped:true, reason:error.message }; }
-  autoSeoMetadataCycleRunning = true;
+  autoSeoMetadataCycleRunning=true;
   try {
-    if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_MODEL) throw new Error('OpenAI is not configured for SEO metadata generation.');
-    const OpenAI = require('openai');
-    const client = createBudgetedOpenAI(OpenAI, { apiKey:process.env.OPENAI_API_KEY });
-    const result = await runAutoSeoMetadataCycle({ db:pool, client, env:process.env });
-    console.log('Automatic SEO metadata cycle finished:', JSON.stringify({ trigger, result }));
+    const result=await ownerMetadata.autopublish(pool,process.env,()=>seoPermission(ownerConfig(),'onPage',2).enabled);
+    console.log('Owner publishing cycle',JSON.stringify(result));
     return result;
-  } catch (error) {
-    console.error('Automatic SEO metadata cycle failed:', error.message);
-    return { ok:false, error:error.message };
-  } finally { autoSeoMetadataCycleRunning = false; }
+  } finally { autoSeoMetadataCycleRunning=false; }
 }
-app.get('/api/admin/seo/self-site/status', requireAuth, async (req,res) => {
-  let configReady = false, reason = null;
-  try { validateProductionConfig(process.env); configReady = Boolean(pool && storageReady && process.env.OPENAI_API_KEY && process.env.OPENAI_MODEL); }
-  catch (error) { reason = error.message; }
-  const latest = pool ? await pool.query("SELECT status,started_at,completed_at,error_message,result FROM autorevenue_ai_seo_auto_runs ORDER BY started_at DESC LIMIT 1").catch(()=>({rows:[]})) : {rows:[]};
-  res.set('Cache-Control','no-store').json({ ok:true, enabled:String(process.env.SEO_AUTO_PUBLISH_METADATA||'').toLowerCase()==='true', executionReady:configReady, productionWritesEnabled:configReady, scope:SEO_AUTO_PUBLISH_TARGETS.map(target=>target.url), allowedFields:['titleTag','metaDescription','contentHeading','contentIntro','faqs'], publishingIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_PUBLISH_INTERVAL_DAYS||7))), lastRun:latest.rows[0]||null, lastScheduledSeoReview:(state.seoAutoReviewRuns||[])[0]||null, scheduledSeoReviewEnabled:true, scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7))), reason });
+app.get('/api/admin/seo/self-site/status',requireAuth,async(req,res)=>{
+ const enabled=ownerMetadata.production(process.env)&&process.env.SEO_AUTO_PUBLISH_METADATA!=='false'&&seoPermission(ownerConfig(),'onPage',2).enabled;
+ const ready=Boolean(enabled&&pool&&storageReady);
+ const latest=ready?await pool.query("SELECT status,completed_at,result FROM autorevenue_ai_jobs WHERE job_type='seo.metadata' ORDER BY created_at DESC LIMIT 1"):{rows:[]};
+ res.set('Cache-Control','no-store').json({ok:true,enabled,executionReady:ready,productionWritesEnabled:ready,
+  scope:SEO_AUTO_PUBLISH_TARGETS.map(t=>t.url),allowedFields:['titleTag','metaDescription'],publishingIntervalDays:1,lastRun:latest.rows[0]||null,
+  lastScheduledSeoReview:state.seoAutoReviewRuns?.[0]||null,scheduledSeoReviewEnabled:seoPermission(ownerConfig(),'audit',1).enabled,
+  scheduledSeoReviewIntervalDays:Math.max(1,Math.min(30,Number(process.env.SEO_AUTO_REVIEW_INTERVAL_DAYS||7)))});
 });
 async function reviewHayspearSearch() {
   const dates = days => new Date(Date.now() - days * 86400000).toISOString().slice(0,10);
@@ -3072,7 +3029,7 @@ async function processDurableScheduledJobs() {
         } else if (job.job_type === 'workspace.evidence') {
           if (automationCycleRunning) throw new Error('Manual cycle in progress');
           await saveQueue;
-          result = await executeSafeInternalTaskPlan(job.payload || {});
+          result = ownerRevenue()?await executeSafeInternalTaskPlan(job.payload || {}):{skipped:true,reason:'paused'};
         } else if (job.job_type === 'workspace.self_improvement') {
           result = selfImprovementShadowEnabled() ? {ok:true,report:improvementReport(state.agentTasks || []),benchmark:agentBenchmarkReport(state.agentTasks || [])} : {ok:true,skipped:true,reason:'shadow_disabled'};
         } else if (job.job_type === 'workspace.review') {
@@ -3112,7 +3069,7 @@ async function enqueueDurableScheduledJobs() {
     queue.enqueue('workspace.review', { trigger: 'durable_daily_review' }, 'workspace-review:' + dayBucket),
     ...(selfImprovementShadowEnabled() ? [queue.enqueue('workspace.self_improvement', {}, 'workspace-self-improvement:v1:' + dayBucket)] : []),
     queue.enqueue('seo.review', { trigger: 'durable_daily_seo_review_check' }, 'seo-review-check:' + dayBucket),
-    queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-check:' + dayBucket)
+    queue.enqueue('seo.metadata', { trigger: 'durable_daily_seo_metadata_check' }, 'seo-metadata-local-v1:' + dayBucket)
   ]);
 }
 function startAgentScheduler() {
@@ -3133,7 +3090,7 @@ function startAgentScheduler() {
     workerPulse.started = Date.now();
     try {
       await enqueueDurableScheduledJobs();
-      if (!automationCycleRunning) {
+      if (!automationCycleRunning && ownerRevenue()) {
         const queue = createDurableJobQueue(pool);
         await enqueueEvidence(queue, state.agentTasks || []).catch(error =>
           console.error('Evidence scheduling failed:', error.message));
